@@ -259,6 +259,8 @@ class MazeViewModel(
     var stepsTaken by mutableStateOf(0)
     var currentScore by mutableStateOf(0)
     var topRunsForCurrentLevel by mutableStateOf<List<LevelRun>>(emptyList())
+    var mazeSessionId by mutableStateOf(0L)
+    var showFullCompleteDialog by mutableStateOf(false)
 
     // Particle explosions on level completion
     var activeParticles by mutableStateOf<List<Particle>>(emptyList())
@@ -289,18 +291,47 @@ class MazeViewModel(
     }
 
     private var transitionJob: Job? = null
+    private var startLevelJob: Job? = null
+
+    /**
+     * Computes effective visual tier for standard or special levels.
+     */
+    fun getActiveTier(): Int {
+        if (!isSpecialStageActive) return DifficultyCurve.getTier(currentLevel)
+        val size = mazeGrid?.size ?: 11
+        return when {
+            size <= 11 -> 1
+            size <= 14 -> 2
+            size <= 17 -> 3
+            else -> 4
+        }
+    }
+
+    /**
+     * Computes star thresholds for standard or special levels.
+     */
+    fun getActiveStarThresholds(): Pair<Int, Int> {
+        if (!isSpecialStageActive) return DifficultyCurve.getStarThresholds(currentLevel)
+        val size = mazeGrid?.size ?: 15
+        val cellsCount = size * size
+        val threeStarSeconds = minOf(15 + cellsCount / 4, 300)
+        val twoStarSeconds = threeStarSeconds * 2
+        return Pair(threeStarSeconds, twoStarSeconds)
+    }
 
     /**
      * Prepares and starts a specific level.
      */
     fun startLevel(level: Int) {
         transitionJob?.cancel()
+        startLevelJob?.cancel()
         autoTransitionCountdown = null
+        showFullCompleteDialog = false
         isPaused = false
         isSpecialStageActive = false
-        viewModelScope.launch {
+        startLevelJob = viewModelScope.launch {
             isTransitioning = true
-            delay(350) // Allow overlay fade-in transition to cover the screen
+            delay(280) // Allow overlay fade-in transition to cover the screen
             currentLevel = level
             observeTopRuns(level)
             val size = DifficultyCurve.getGridSize(level)
@@ -347,10 +378,11 @@ class MazeViewModel(
             stepsTaken = 0
             currentScore = 0
             activeParticles = emptyList()
+            mazeSessionId++
             currentScreen = GameScreen.GAME_PLAY
 
             startTimer()
-            delay(150) // briefly hold visual fully dark for a clean visual separation
+            delay(120) // briefly hold visual fully dark for a clean visual separation
             isTransitioning = false
         }
     }
@@ -360,15 +392,17 @@ class MazeViewModel(
      */
     fun startSpecialStage(stage: SpecialStage) {
         transitionJob?.cancel()
+        startLevelJob?.cancel()
         autoTransitionCountdown = null
+        showFullCompleteDialog = false
         isPaused = false
         isSpecialStageActive = true
         activeSpecialStageId = stage.id
         activeSpecialStageName = stage.name
         
-        viewModelScope.launch {
+        startLevelJob = viewModelScope.launch {
             isTransitioning = true
-            delay(350)
+            delay(280)
             currentLevel = -1 // custom virtual level
             
             val size = stage.gridSize
@@ -414,11 +448,33 @@ class MazeViewModel(
             stepsTaken = 0
             currentScore = 0
             activeParticles = emptyList()
+            mazeSessionId++
             currentScreen = GameScreen.GAME_PLAY
 
             startTimer()
-            delay(150)
+            delay(120)
             isTransitioning = false
+        }
+    }
+
+    /**
+     * Smoothly returns from gameplay to Level Select or Special Section.
+     */
+    fun exitGameplayToMenu() {
+        transitionJob?.cancel()
+        startLevelJob?.cancel()
+        stopTimer()
+        autoTransitionCountdown = null
+        showFullCompleteDialog = false
+        levelCompleted = false
+        isPaused = false
+        isTransitioning = false
+        if (isSpecialStageActive) {
+            isSpecialStageActive = false
+            currentLevel = 1
+            currentScreen = GameScreen.SPECIAL_SECTION
+        } else {
+            currentScreen = GameScreen.LEVEL_SELECT
         }
     }
 
@@ -567,7 +623,7 @@ class MazeViewModel(
         val secondsElapsed = (completionTimeMs / 1000f).toInt()
         
         // Calculate stars based on difficulty thresholds
-        val (threeStarSec, twoStarSec) = DifficultyCurve.getStarThresholds(currentLevel)
+        val (threeStarSec, twoStarSec) = getActiveStarThresholds()
         starsEarned = when {
             secondsElapsed <= threeStarSec -> 3
             secondsElapsed <= twoStarSec -> 2
@@ -575,7 +631,8 @@ class MazeViewModel(
         }
 
         // Calculate dynamic game score
-        val baseScore = 1000 + currentLevel * 100
+        val effectiveLevel = if (isSpecialStageActive) (mazeGrid?.size ?: 15) else currentLevel
+        val baseScore = 1000 + effectiveLevel * 100
         val timePenalty = (completionTimeMs / 100).toInt() // 10 points per second (100ms units)
         val stepsPenalty = stepsTaken * 20
         currentScore = maxOf(100, baseScore - timePenalty - stepsPenalty)
@@ -599,10 +656,18 @@ class MazeViewModel(
                 autoTransitionCountdown = i
                 delay(1000)
             }
-            autoTransitionCountdown = null
             if (isSpecialStageActive) {
+                isTransitioning = true
+                delay(280)
+                autoTransitionCountdown = null
+                levelCompleted = false
+                isSpecialStageActive = false
+                currentLevel = 1
                 currentScreen = GameScreen.SPECIAL_SECTION
+                delay(120)
+                isTransitioning = false
             } else {
+                // Keep brief overlay visible while startLevel fades in the transition curtain
                 startLevel(currentLevel + 1)
             }
         }

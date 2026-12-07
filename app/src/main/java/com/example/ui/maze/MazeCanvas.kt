@@ -2,8 +2,10 @@ package com.example.ui.maze
 
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
@@ -18,10 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
-import androidx.compose.ui.graphics.PaintingStyle
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -30,7 +30,9 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.IconButton
@@ -42,6 +44,7 @@ import androidx.compose.material.icons.filled.CenterFocusStrong
 import com.example.data.MazeCell
 import com.example.ui.theme.MazeTierPalette
 import com.example.util.DifficultyCurve
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -64,10 +67,13 @@ fun MazeCanvas(
     onSwipeMove: (dx: Int, dy: Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     level: Int = 1,
+    tier: Int = DifficultyCurve.getTier(level),
     ballStyle: BallStyle = BallStyle.CLASSIC,
     trailColorStyle: TrailColorStyle = TrailColorStyle.MATCH_THEME
 ) {
     val gridSize = grid.size
+    val density = LocalDensity.current
+    val swipeThresholdPx = remember(density) { with(density) { 26.dp.toPx() } }
 
     // Smooth physics-based interpolation of player coordinates (spring glide)
     val animPlayerX by animateFloatAsState(
@@ -104,13 +110,15 @@ fun MazeCanvas(
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
 
-    // Auto-adjust scale (zoom) based on difficulty level size
+    // Auto-adjust scale (zoom) consistently without abrupt shrinking on medium grids.
+    // baseCellSizePx already fits the entire grid in the viewport at scale = 1.0f.
+    // For very large grids (>21), zoom in smoothly so corridors stay crisp and readable.
     val autoBaseScale = remember(gridSize) {
         when {
-            gridSize <= 10 -> 1.0f // full fit
-            gridSize <= 22 -> 0.75f // fit half
-            gridSize <= 42 -> 0.45f
-            else -> 0.32f
+            gridSize <= 21 -> 1.0f
+            gridSize <= 35 -> 1.35f
+            gridSize <= 55 -> 1.85f
+            else -> 2.4f
         }
     }
 
@@ -124,46 +132,52 @@ fun MazeCanvas(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { containerSize = it }
-            .pointerInput(grid, controlScheme) {
-                if (controlScheme == ControlScheme.SWIPE) {
+            .pointerInput(grid, controlScheme, swipeThresholdPx) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
                     var accumulatedDrag = Offset.Zero
-                    detectDragGestures(
-                        onDragStart = {
+                    var isMultiTouchGesture = false
+
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+
+                        if (pressedCount >= 2) {
+                            isMultiTouchGesture = true
                             accumulatedDrag = Offset.Zero
-                        },
-                        onDragEnd = {
-                            accumulatedDrag = Offset.Zero
-                        },
-                        onDragCancel = {
-                            accumulatedDrag = Offset.Zero
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            accumulatedDrag += dragAmount
-                            val swipeThreshold = 50f // 50 pixels is a perfect standard swipe threshold
-                            if (java.lang.Math.abs(accumulatedDrag.x) > swipeThreshold || java.lang.Math.abs(accumulatedDrag.y) > swipeThreshold) {
-                                if (java.lang.Math.abs(accumulatedDrag.x) > java.lang.Math.abs(accumulatedDrag.y)) {
-                                    if (accumulatedDrag.x > 0) onSwipeMove(1, 0)
-                                    else onSwipeMove(-1, 0)
-                                } else {
-                                    if (accumulatedDrag.y > 0) onSwipeMove(0, 1)
-                                    else onSwipeMove(0, -1)
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            if (zoomChange != 1f || panChange != Offset.Zero) {
+                                scale = (scale * zoomChange).coerceIn(0.6f, 3.5f)
+                                val limitX = containerSize.width * 0.45f
+                                val limitY = containerSize.height * 0.45f
+                                panOffset = Offset(
+                                    (panOffset.x + panChange.x).coerceIn(-limitX, limitX),
+                                    (panOffset.y + panChange.y).coerceIn(-limitY, limitY)
+                                )
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else if (!isMultiTouchGesture && pressedCount == 1) {
+                            val change = event.changes.firstOrNull { it.pressed }
+                            if (change != null) {
+                                val delta = change.positionChange()
+                                if (delta != Offset.Zero) {
+                                    change.consume()
+                                    accumulatedDrag += delta
+                                    if (abs(accumulatedDrag.x) >= swipeThresholdPx || abs(accumulatedDrag.y) >= swipeThresholdPx) {
+                                        if (abs(accumulatedDrag.x) > abs(accumulatedDrag.y)) {
+                                            if (accumulatedDrag.x > 0) onSwipeMove(1, 0)
+                                            else onSwipeMove(-1, 0)
+                                        } else {
+                                            if (accumulatedDrag.y > 0) onSwipeMove(0, 1)
+                                            else onSwipeMove(0, -1)
+                                        }
+                                        accumulatedDrag = Offset.Zero
+                                    }
                                 }
-                                accumulatedDrag = Offset.Zero
                             }
                         }
-                    )
-                } else {
-                    // Support multi-touch pinching to zoom and dragging to pan in Joystick/D-pad mode
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(0.3f, 3.5f)
-                        
-                        val limitX = containerSize.width * 0.45f
-                        val limitY = containerSize.height * 0.45f
-                        val newX = (panOffset.x + pan.x).coerceIn(-limitX, limitX)
-                        val newY = (panOffset.y + pan.y).coerceIn(-limitY, limitY)
-                        panOffset = Offset(newX, newY)
-                    }
+                    } while (event.changes.any { it.pressed })
                 }
             }
     ) {
@@ -204,7 +218,6 @@ fun MazeCanvas(
             // --- 3. DRAW MAZE WALLS (PREMIUM GLOW EFFECT) ---
             val wallStrokeWidth = max(2f, cellSize * 0.10f)
             val glowWidth = wallStrokeWidth * 2.8f
-            val tier = DifficultyCurve.getTier(level)
 
             // Double Pass Wall Rendering: Pass 1 is Glow shadow, Pass 2 is Core Solid/Textured Line
             grid.forEach { row ->

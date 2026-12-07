@@ -136,7 +136,13 @@ object Localization {
         "level_complete_brief" to "Level Complete!",
         "next_maze_in" to "Next maze in %d...",
         "locked" to "Locked (Reach Level %d)",
-        "unlocked" to "Unlocked!"
+        "unlocked" to "Unlocked!",
+        "proximity_to_exit" to "Proximity to Exit",
+        "ball_customization" to "Ball Customization",
+        "trail_customization" to "Trail Effect Color",
+        "unlocks_at_level" to "Unlocks at level %d",
+        "you_label" to "You",
+        "swipe_hint" to "Swipe anywhere on the maze to move"
     )
 
     private val FA_STRINGS = mapOf(
@@ -175,8 +181,8 @@ object Localization {
         "light_mode" to "حالت روشن",
         "dark_mode" to "حالت تاریک",
         "controls" to "نوع کنترل بازی",
-        "swipes" to "کنترل کشیدنی (سایپ)",
-        "joystick" to "جهت‌نمای مجازی صفحه",
+        "swipes" to "کنترل کشیدنی",
+        "joystick" to "جهت‌نمای مجازی",
         "minimap" to "نقشه کوچک کمکی",
         "show_minimap" to "فعال",
         "hide_minimap" to "غیرفعال",
@@ -219,6 +225,12 @@ object Localization {
         "level_complete_brief" to "مرحله به پایان رسید!",
         "next_maze_in" to "مارپیچ بعدی در %d...",
         "locked" to "قفل شده (مرحله %d)",
-        "unlocked" to "باز شده!"
+        "unlocked" to "باز شده!",
+        "proximity_to_exit" to "فاصله تا خروج",
+        "ball_customization" to "سفارشی‌سازی گوی",
+        "trail_customization" to "رنگ ردپا",
+        "unlocks_at_level" to "باز شدن در مرحله %d",
+        "you_label" to "شما",
+        "swipe_hint" to "برای حرکت روی مارپیچ به هر جهت بکشید"
     )
 }

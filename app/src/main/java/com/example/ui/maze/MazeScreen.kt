@@ -1,5 +1,6 @@
 package com.example.ui.maze
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Image
@@ -18,6 +19,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,11 +36,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,9 +60,12 @@ import com.example.ui.theme.WarmGold
 import com.example.util.DifficultyCurve
 import com.example.util.Localization
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.max
+import kotlin.math.roundToInt
 import androidx.compose.foundation.Canvas
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -64,8 +80,15 @@ fun MazeScreen(viewModel: MazeViewModel) {
     val isDark = viewModel.isDarkTheme
 
     // Dynamically retrieve the palette matching the current level difficulty tier
-    val currentTier = DifficultyCurve.getTier(viewModel.currentLevel)
+    val currentTier = viewModel.getActiveTier()
     val activePalette = MazePalettes.getPalette(currentTier, isDark)
+
+    // Detect persistent 3-button bottom navigation bar before safeDrawing consumes insets
+    val density = LocalDensity.current
+    val tappableBottomPx = WindowInsets.tappableElement.getBottom(density)
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val threeButtonThresholdPx = with(density) { 36.dp.roundToPx() }
+    val hasPersistentBottomNav = tappableBottomPx > 0 || navBottomPx >= threeButtonThresholdPx
 
     // Layout configuration enforcing RTL/LTR dynamically
     CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
@@ -77,20 +100,22 @@ fun MazeScreen(viewModel: MazeViewModel) {
                         colors = listOf(activePalette.bgStart, activePalette.bgEnd)
                     )
                 )
+                .windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
-            // Screen router
+            // Screen router with smooth cross-fade (no sudden scale resizing)
             AnimatedContent(
                 targetState = viewModel.currentScreen,
                 transitionSpec = {
-                    fadeIn(animationSpec = tween(350)) + scaleIn(initialScale = 0.95f, animationSpec = tween(350)) togetherWith
-                            fadeOut(animationSpec = tween(300))
+                    (fadeIn(animationSpec = tween(220)) togetherWith
+                            fadeOut(animationSpec = tween(180)))
+                        .using(SizeTransform(clip = false))
                 },
                 label = "screen_routing"
             ) { screen ->
                 when (screen) {
                     GameScreen.WELCOME -> WelcomeView(viewModel, activePalette)
                     GameScreen.LEVEL_SELECT -> LevelSelectView(viewModel, activePalette)
-                    GameScreen.GAME_PLAY -> GameplayView(viewModel, activePalette)
+                    GameScreen.GAME_PLAY -> GameplayView(viewModel, activePalette, hasPersistentBottomNav)
                     GameScreen.SETTINGS -> SettingsView(viewModel, activePalette)
                     GameScreen.SPECIAL_SECTION -> SpecialSectionView(viewModel, activePalette)
                 }
@@ -99,7 +124,7 @@ fun MazeScreen(viewModel: MazeViewModel) {
             // SEAMLESS FADE-IN / FADE-OUT LEVEL TRANSITION OVERLAY
             val transitionAlpha by animateFloatAsState(
                 targetValue = if (viewModel.isTransitioning) 1f else 0f,
-                animationSpec = tween(durationMillis = 300, easing = LinearEasing),
+                animationSpec = tween(durationMillis = 250, easing = LinearEasing),
                 label = "level_transition_fade"
             )
 
@@ -133,220 +158,252 @@ fun MazeScreen(viewModel: MazeViewModel) {
 fun WelcomeView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTierPalette) {
     val lang = viewModel.currentLanguage
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        contentAlignment = Alignment.Center
     ) {
-        // High-end Hero Banner Card
-        Card(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(200.dp)
-                .border(1.5.dp, palette.wallColor.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-                .testTag("welcome_hero_card"),
-            shape = RoundedCornerShape(16.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                Image(
-                    painter = painterResource(id = R.drawable.labyrinth_banner_1784371700675),
-                    contentDescription = "Labyrinth Banner",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))
-                            )
-                        )
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(32.dp))
-
-        // Title and localized descriptor text
-        Text(
-            text = Localization.getString("welcome_title", lang),
-            color = palette.wallColor,
-            fontSize = 38.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 4.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.testTag("app_title_text")
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Text(
-            text = Localization.getString("welcome_subtitle", lang),
-            color = palette.text.copy(alpha = 0.8f),
-            fontSize = 15.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 16.dp)
-        )
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // Premium Mode Selector Card
-        Card(
-            modifier = Modifier
-                .fillMaxWidth(0.85f)
-                .padding(vertical = 4.dp)
-                .testTag("mode_selector_card"),
-            colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.5f)),
-            border = androidx.compose.foundation.BorderStroke(1.2.dp, palette.wallColor.copy(alpha = 0.25f)),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+            // High-end Hero Banner Card
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(190.dp)
+                    .border(1.5.dp, palette.wallColor.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                    .testTag("welcome_hero_card"),
+                shape = RoundedCornerShape(16.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
             ) {
-                Text(
-                    text = if (viewModel.isTimeTrialMode) Localization.getString("time_trial_mode", lang) else Localization.getString("standard_mode", lang),
-                    color = palette.wallColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Image(
+                        painter = painterResource(id = R.drawable.labyrinth_banner_1784371700675),
+                        contentDescription = "Labyrinth Banner",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))
+                                )
+                            )
+                    )
+                }
+            }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(palette.bgStart.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+            Spacer(modifier = Modifier.height(28.dp))
+
+            // Title and localized descriptor text
+            Text(
+                text = Localization.getString("welcome_title", lang),
+                color = palette.wallColor,
+                fontSize = 36.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 4.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("app_title_text")
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = Localization.getString("welcome_subtitle", lang),
+                color = palette.text.copy(alpha = 0.8f),
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // Premium Mode Selector Card
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .testTag("mode_selector_card"),
+                colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.5f)),
+                border = borderStroke(1.2.dp, palette.wallColor.copy(alpha = 0.25f)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Standard Tab
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (!viewModel.isTimeTrialMode) palette.accent else Color.Transparent)
-                            .clickable {
-                                viewModel.isTimeTrialMode = false
-                            }
-                            .padding(vertical = 8.dp)
-                            .testTag("mode_tab_standard"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = Localization.getString("standard_mode", lang),
-                            color = if (!viewModel.isTimeTrialMode) (if (viewModel.isDarkTheme) Color.Black else Color.White) else palette.text.copy(alpha = 0.6f),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp
-                        )
-                    }
+                    Text(
+                        text = if (viewModel.isTimeTrialMode) Localization.getString("time_trial_mode", lang) else Localization.getString("standard_mode", lang),
+                        color = palette.wallColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
 
-                    // Time Trial Tab
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (viewModel.isTimeTrialMode) palette.accent else Color.Transparent)
-                            .clickable {
-                                viewModel.isTimeTrialMode = true
-                            }
-                            .padding(vertical = 8.dp)
-                            .testTag("mode_tab_timetrial"),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .background(palette.bgStart.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = Localization.getString("time_trial", lang),
-                            color = if (viewModel.isTimeTrialMode) (if (viewModel.isDarkTheme) Color.Black else Color.White) else palette.text.copy(alpha = 0.6f),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp
-                        )
+                        // Standard Tab
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (!viewModel.isTimeTrialMode) palette.accent else Color.Transparent)
+                                .clickable {
+                                    viewModel.isTimeTrialMode = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                                .testTag("mode_tab_standard"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = Localization.getString("standard_mode", lang),
+                                color = if (!viewModel.isTimeTrialMode) (if (viewModel.isDarkTheme) Color.Black else Color.White) else palette.text.copy(alpha = 0.6f),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        // Time Trial Tab
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (viewModel.isTimeTrialMode) palette.accent else Color.Transparent)
+                                .clickable {
+                                    viewModel.isTimeTrialMode = true
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                                .testTag("mode_tab_timetrial"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = Localization.getString("time_trial", lang),
+                                color = if (viewModel.isTimeTrialMode) (if (viewModel.isDarkTheme) Color.Black else Color.White) else palette.text.copy(alpha = 0.6f),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
-        // Quick Launch Buttons
-        Button(
-            onClick = { viewModel.startLevel(viewModel.currentLevel) },
-            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-            modifier = Modifier
-                .fillMaxWidth(0.8f)
-                .height(56.dp)
-                .testTag("play_button"),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(28.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = Localization.getString("play", lang),
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (viewModel.isDarkTheme) Color.Black else Color.White
-            )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(0.8f),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            OutlinedButton(
-                onClick = { viewModel.currentScreen = GameScreen.LEVEL_SELECT },
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.wallColor),
-                border = ButtonDefaults.outlinedButtonBorder.copy(width = 1.dp),
+            // Quick Launch Buttons
+            Button(
+                onClick = { viewModel.startLevel(viewModel.currentLevel) },
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                 modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .testTag("level_select_menu_button"),
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .testTag("play_button"),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Icon(Icons.Default.GridView, contentDescription = null)
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(text = Localization.getString("select_level", lang), fontSize = 14.sp)
+                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(26.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = Localization.getString("play", lang),
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (viewModel.isDarkTheme) Color.Black else Color.White
+                )
             }
 
-            OutlinedButton(
-                onClick = { viewModel.currentScreen = GameScreen.SETTINGS },
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.wallColor),
-                border = ButtonDefaults.outlinedButtonBorder.copy(width = 1.dp),
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { viewModel.currentScreen = GameScreen.LEVEL_SELECT },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.wallColor),
+                    border = borderStroke(1.dp, palette.wallColor.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("level_select_menu_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.GridView, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = Localization.getString("select_level", lang),
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { viewModel.currentScreen = GameScreen.SETTINGS },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.wallColor),
+                    border = borderStroke(1.dp, palette.wallColor.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("settings_menu_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = Localization.getString("settings", lang),
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Special Section Button (Random Procedural Stage Generation)
+            Button(
+                onClick = { viewModel.currentScreen = GameScreen.SPECIAL_SECTION },
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                 modifier = Modifier
-                    .weight(1f)
-                    .height(50.dp)
-                    .testTag("settings_menu_button"),
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("special_section_button"),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Icon(Icons.Default.Settings, contentDescription = null)
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(text = Localization.getString("settings", lang), fontSize = 14.sp)
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = if (viewModel.isDarkTheme) Color.Black else Color.White, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = Localization.getString("special_title", lang),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (viewModel.isDarkTheme) Color.Black else Color.White
+                )
             }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Special Section Button (Random Procedural Stage Generation)
-        Button(
-            onClick = { viewModel.currentScreen = GameScreen.SPECIAL_SECTION },
-            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-            modifier = Modifier
-                .fillMaxWidth(0.8f)
-                .height(52.dp)
-                .testTag("special_section_button"),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = if (viewModel.isDarkTheme) Color.Black else Color.White, modifier = Modifier.size(22.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = Localization.getString("special_title", lang),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (viewModel.isDarkTheme) Color.Black else Color.White
-            )
         }
     }
 }
@@ -359,429 +416,564 @@ fun SettingsView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
     val lang = viewModel.currentLanguage
     var showResetDialog by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp)
+    BackHandler {
+        viewModel.currentScreen = GameScreen.WELCOME
+    }
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
     ) {
-        // Header Row
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .widthIn(max = 600.dp)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
-            IconButton(
-                onClick = { viewModel.currentScreen = GameScreen.WELCOME },
-                modifier = Modifier.testTag("settings_back_button")
+            // Header Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = palette.wallColor
+                IconButton(
+                    onClick = { viewModel.currentScreen = GameScreen.WELCOME },
+                    modifier = Modifier.testTag("settings_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = palette.wallColor
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = Localization.getString("settings", lang),
+                    color = palette.wallColor,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(modifier = Modifier.width(16.dp))
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Options List Card
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.5.dp, palette.wallColor.copy(alpha = 0.2f), RoundedCornerShape(16.dp)),
+                colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+
+                    // Option 1: Language Switch
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Language, contentDescription = null, tint = palette.wallColor)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = Localization.getString("language", lang),
+                                color = palette.text,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.wallColor.copy(alpha = 0.1f))
+                        ) {
+                            Text(
+                                text = Localization.getString("en_lang_name", lang),
+                                color = if (viewModel.currentLanguage == Localization.Language.EN) Color.Black else palette.text,
+                                modifier = Modifier
+                                    .background(if (viewModel.currentLanguage == Localization.Language.EN) palette.accent else Color.Transparent)
+                                    .clickable { viewModel.currentLanguage = Localization.Language.EN }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("lang_en_switch"),
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = Localization.getString("fa_lang_name", lang),
+                                color = if (viewModel.currentLanguage == Localization.Language.FA) Color.Black else palette.text,
+                                modifier = Modifier
+                                    .background(if (viewModel.currentLanguage == Localization.Language.FA) palette.accent else Color.Transparent)
+                                    .clickable { viewModel.currentLanguage = Localization.Language.FA }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("lang_fa_switch"),
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = palette.text.copy(alpha = 0.1f))
+
+                    // Option 2: Theme Select
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Palette, contentDescription = null, tint = palette.wallColor)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = Localization.getString("theme", lang),
+                                color = palette.text,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.wallColor.copy(alpha = 0.1f))
+                        ) {
+                            Text(
+                                text = Localization.getString("light_mode", lang),
+                                color = if (!viewModel.isDarkTheme) Color.Black else palette.text,
+                                modifier = Modifier
+                                    .background(if (!viewModel.isDarkTheme) palette.accent else Color.Transparent)
+                                    .clickable { viewModel.isDarkTheme = false }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("theme_light_switch"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = Localization.getString("dark_mode", lang),
+                                color = if (viewModel.isDarkTheme) Color.Black else palette.text,
+                                modifier = Modifier
+                                    .background(if (viewModel.isDarkTheme) palette.accent else Color.Transparent)
+                                    .clickable { viewModel.isDarkTheme = true }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("theme_dark_switch"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = palette.text.copy(alpha = 0.1f))
+
+                    // Option 3: Control Scheme Select (Swipe vs Joystick)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Gamepad, contentDescription = null, tint = palette.wallColor)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = Localization.getString("controls", lang),
+                                color = palette.text,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.wallColor.copy(alpha = 0.1f))
+                        ) {
+                            Text(
+                                text = Localization.getString("swipes", lang),
+                                color = if (viewModel.controlScheme == ControlScheme.SWIPE) Color.Black else palette.text,
+                                modifier = Modifier
+                                    .background(if (viewModel.controlScheme == ControlScheme.SWIPE) palette.accent else Color.Transparent)
+                                    .clickable { viewModel.controlScheme = ControlScheme.SWIPE }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("control_swipe_switch"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = Localization.getString("joystick", lang),
+                                color = if (viewModel.controlScheme == ControlScheme.JOYSTICK) Color.Black else palette.text,
+                                modifier = Modifier
+                                    .background(if (viewModel.controlScheme == ControlScheme.JOYSTICK) palette.accent else Color.Transparent)
+                                    .clickable { viewModel.controlScheme = ControlScheme.JOYSTICK }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("control_joystick_switch"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = palette.text.copy(alpha = 0.1f))
+
+                    // Option 4: Sound Toggle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                if (viewModel.soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                contentDescription = null,
+                                tint = palette.wallColor
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = Localization.getString("sound_effects", lang),
+                                color = palette.text,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = viewModel.soundEnabled,
+                            onCheckedChange = { viewModel.soundEnabled = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = palette.accent, checkedTrackColor = palette.accent.copy(alpha = 0.4f)),
+                            modifier = Modifier.testTag("sound_switch")
+                        )
+                    }
+
+                    HorizontalDivider(color = palette.text.copy(alpha = 0.1f))
+
+                    // Option 5: Haptic Feedback Toggle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Vibration, contentDescription = null, tint = palette.wallColor)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = Localization.getString("haptic_feedback", lang),
+                                color = palette.text,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = viewModel.hapticEnabled,
+                            onCheckedChange = { viewModel.hapticEnabled = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = palette.accent, checkedTrackColor = palette.accent.copy(alpha = 0.4f)),
+                            modifier = Modifier.testTag("haptic_switch")
+                        )
+                    }
+
+                    HorizontalDivider(color = palette.text.copy(alpha = 0.1f))
+
+                    // Option 6: Minimap Overlay Toggle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Map, contentDescription = null, tint = palette.wallColor)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = Localization.getString("minimap", lang),
+                                color = palette.text,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = viewModel.minimapEnabled,
+                            onCheckedChange = { viewModel.minimapEnabled = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = palette.accent, checkedTrackColor = palette.accent.copy(alpha = 0.4f)),
+                            modifier = Modifier.testTag("minimap_switch")
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // Section: Ball Customization
             Text(
-                text = Localization.getString("settings", lang),
+                text = Localization.getString("ball_customization", lang),
                 color = palette.wallColor,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(vertical = 8.dp)
             )
-        }
 
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Options List Card
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(0.5.dp, palette.wallColor.copy(alpha = 0.2f), RoundedCornerShape(16.dp)),
-            colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.5f)),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-
-                // Option 1: Language Switch
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Language, contentDescription = null, tint = palette.wallColor)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(text = Localization.getString("language", lang), color = palette.text, fontSize = 16.sp)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(palette.wallColor.copy(alpha = 0.1f))
-                    ) {
-                        Text(
-                            text = Localization.getString("en_lang_name", lang),
-                            color = if (viewModel.currentLanguage == Localization.Language.EN) Color.Black else palette.text,
-                            modifier = Modifier
-                                .background(if (viewModel.currentLanguage == Localization.Language.EN) palette.accent else Color.Transparent)
-                                .clickable { viewModel.currentLanguage = Localization.Language.EN }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("lang_en_switch"),
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
-                        )
-                        Text(
-                            text = Localization.getString("fa_lang_name", lang),
-                            color = if (viewModel.currentLanguage == Localization.Language.FA) Color.Black else palette.text,
-                            modifier = Modifier
-                                .background(if (viewModel.currentLanguage == Localization.Language.FA) palette.accent else Color.Transparent)
-                                .clickable { viewModel.currentLanguage = Localization.Language.FA }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("lang_fa_switch"),
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
-                        )
-                    }
-                }
-
-                Divider(color = palette.text.copy(alpha = 0.1f))
-
-                // Option 2: Theme Select
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Palette, contentDescription = null, tint = palette.wallColor)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(text = Localization.getString("theme", lang), color = palette.text, fontSize = 16.sp)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(palette.wallColor.copy(alpha = 0.1f))
-                    ) {
-                        Text(
-                            text = Localization.getString("light_mode", lang),
-                            color = if (!viewModel.isDarkTheme) Color.Black else palette.text,
-                            modifier = Modifier
-                                .background(if (!viewModel.isDarkTheme) palette.accent else Color.Transparent)
-                                .clickable { viewModel.isDarkTheme = false }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("theme_light_switch"),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = Localization.getString("dark_mode", lang),
-                            color = if (viewModel.isDarkTheme) Color.Black else palette.text,
-                            modifier = Modifier
-                                .background(if (viewModel.isDarkTheme) palette.accent else Color.Transparent)
-                                .clickable { viewModel.isDarkTheme = true }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("theme_dark_switch"),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                Divider(color = palette.text.copy(alpha = 0.1f))
-
-                // Option 4: Sound Toggle
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            if (viewModel.soundEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
-                            contentDescription = null,
-                            tint = palette.wallColor
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(text = Localization.getString("sound_effects", lang), color = palette.text, fontSize = 16.sp)
-                    }
-                    Switch(
-                        checked = viewModel.soundEnabled,
-                        onCheckedChange = { viewModel.soundEnabled = it },
-                        colors = SwitchDefaults.colors(checkedThumbColor = palette.accent, checkedTrackColor = palette.accent.copy(alpha = 0.4f)),
-                        modifier = Modifier.testTag("sound_switch")
-                    )
-                }
-
-                Divider(color = palette.text.copy(alpha = 0.1f))
-
-                // Option 5: Haptic Feedback Toggle
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Vibration, contentDescription = null, tint = palette.wallColor)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(text = Localization.getString("haptic_feedback", lang), color = palette.text, fontSize = 16.sp)
-                    }
-                    Switch(
-                        checked = viewModel.hapticEnabled,
-                        onCheckedChange = { viewModel.hapticEnabled = it },
-                        colors = SwitchDefaults.colors(checkedThumbColor = palette.accent, checkedTrackColor = palette.accent.copy(alpha = 0.4f)),
-                        modifier = Modifier.testTag("haptic_switch")
-                    )
-                }
-
-                Divider(color = palette.text.copy(alpha = 0.1f))
-
-                // Option 6: Minimap Overlay Toggle
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Map, contentDescription = null, tint = palette.wallColor)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(text = Localization.getString("minimap", lang), color = palette.text, fontSize = 16.sp)
-                    }
-                    Switch(
-                        checked = viewModel.minimapEnabled,
-                        onCheckedChange = { viewModel.minimapEnabled = it },
-                        colors = SwitchDefaults.colors(checkedThumbColor = palette.accent, checkedTrackColor = palette.accent.copy(alpha = 0.4f)),
-                        modifier = Modifier.testTag("minimap_switch")
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // Section: Ball Customization
-        Text(
-            text = if (lang == Localization.Language.FA) "سفارشی‌سازی گوی" else "Ball Customization",
-            color = palette.wallColor,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(vertical = 8.dp)
-        )
-
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(0.5.dp, palette.wallColor.copy(alpha = 0.2f), RoundedCornerShape(16.dp)),
-            colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.5f)),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.5.dp, palette.wallColor.copy(alpha = 0.2f), RoundedCornerShape(16.dp)),
+                colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(16.dp)
             ) {
-                BallStyle.values().forEach { style ->
-                    val isUnlocked = viewModel.maxUnlockedLevel >= style.requiredLevel
-                    val isSelected = viewModel.selectedBallStyle == style
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    BallStyle.values().forEach { style ->
+                        val isUnlocked = viewModel.maxUnlockedLevel >= style.requiredLevel
+                        val isSelected = viewModel.selectedBallStyle == style
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (isSelected) palette.accent.copy(alpha = 0.15f)
-                                else if (!isUnlocked) Color.Black.copy(alpha = 0.15f)
-                                else Color.Transparent
-                            )
-                            .clickable(enabled = isUnlocked) {
-                                viewModel.selectedBallStyle = style
-                            }
-                            .padding(12.dp)
-                            .testTag("ball_style_${style.name.lowercase()}"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSelected) palette.accent.copy(alpha = 0.15f)
+                                    else if (!isUnlocked) Color.Black.copy(alpha = 0.15f)
+                                    else Color.Transparent
+                                )
+                                .clickable(enabled = isUnlocked) {
+                                    viewModel.selectedBallStyle = style
+                                }
+                                .padding(12.dp)
+                                .testTag("ball_style_${style.name.lowercase()}"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = "Selected",
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            } else if (!isUnlocked) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = "Locked",
-                                    tint = palette.text.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.RadioButtonUnchecked,
-                                    contentDescription = "Unselected",
-                                    tint = palette.text.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            Column {
-                                Text(
-                                    text = if (lang == Localization.Language.FA) style.displayNameFa else style.displayNameEn,
-                                    color = if (isUnlocked) palette.text else palette.text.copy(alpha = 0.4f),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp
-                                )
-                                if (!isUnlocked) {
-                                    Text(
-                                        text = if (lang == Localization.Language.FA) "باز شدن در مرحله ${Localization.formatNumbers(style.requiredLevel.toString(), lang)}" else "Unlocks at level ${style.requiredLevel}",
-                                        color = Color.Red.copy(alpha = 0.6f),
-                                        fontSize = 11.sp
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                } else if (!isUnlocked) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "Locked",
+                                        tint = palette.text.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.RadioButtonUnchecked,
+                                        contentDescription = "Unselected",
+                                        tint = palette.text.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
-                            }
-                        }
 
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(if (isUnlocked) palette.playerColor else palette.text.copy(alpha = 0.15f))
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // Section: Trail Customization
-        Text(
-            text = if (lang == Localization.Language.FA) "رنگ ردپا" else "Trail Effect Color",
-            color = palette.wallColor,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(vertical = 8.dp)
-        )
-
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(0.5.dp, palette.wallColor.copy(alpha = 0.2f), RoundedCornerShape(16.dp)),
-            colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.5f)),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                TrailColorStyle.values().forEach { style ->
-                    val isUnlocked = viewModel.maxUnlockedLevel >= style.requiredLevel
-                    val isSelected = viewModel.selectedTrailColor == style
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (isSelected) palette.accent.copy(alpha = 0.15f)
-                                else if (!isUnlocked) Color.Black.copy(alpha = 0.15f)
-                                else Color.Transparent
-                            )
-                            .clickable(enabled = isUnlocked) {
-                                viewModel.selectedTrailColor = style
-                            }
-                            .padding(12.dp)
-                            .testTag("trail_style_${style.name.lowercase()}"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = "Selected",
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            } else if (!isUnlocked) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = "Locked",
-                                    tint = palette.text.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.RadioButtonUnchecked,
-                                    contentDescription = "Unselected",
-                                    tint = palette.text.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            Column {
-                                Text(
-                                    text = if (lang == Localization.Language.FA) style.displayNameFa else style.displayNameEn,
-                                    color = if (isUnlocked) palette.text else palette.text.copy(alpha = 0.4f),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp
-                                )
-                                if (!isUnlocked) {
+                                Column {
                                     Text(
-                                        text = if (lang == Localization.Language.FA) "باز شدن در مرحله ${Localization.formatNumbers(style.requiredLevel.toString(), lang)}" else "Unlocks at level ${style.requiredLevel}",
-                                        color = Color.Red.copy(alpha = 0.6f),
-                                        fontSize = 11.sp
+                                        text = if (lang == Localization.Language.FA) style.displayNameFa else style.displayNameEn,
+                                        color = if (isUnlocked) palette.text else palette.text.copy(alpha = 0.4f),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                    if (!isUnlocked) {
+                                        Text(
+                                            text = Localization.getString("unlocks_at_level", lang, style.requiredLevel),
+                                            color = Color.Red.copy(alpha = 0.6f),
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
-                        }
 
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .border(1.dp, palette.text.copy(alpha = 0.2f), CircleShape)
-                                .background(if (isUnlocked) (style.color ?: palette.accent) else palette.text.copy(alpha = 0.15f))
-                        )
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isUnlocked) palette.playerColor else palette.text.copy(alpha = 0.15f))
+                            )
+                        }
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // Section: Trail Customization
+            Text(
+                text = Localization.getString("trail_customization", lang),
+                color = palette.wallColor,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.5.dp, palette.wallColor.copy(alpha = 0.2f), RoundedCornerShape(16.dp)),
+                colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    TrailColorStyle.values().forEach { style ->
+                        val isUnlocked = viewModel.maxUnlockedLevel >= style.requiredLevel
+                        val isSelected = viewModel.selectedTrailColor == style
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSelected) palette.accent.copy(alpha = 0.15f)
+                                    else if (!isUnlocked) Color.Black.copy(alpha = 0.15f)
+                                    else Color.Transparent
+                                )
+                                .clickable(enabled = isUnlocked) {
+                                    viewModel.selectedTrailColor = style
+                                }
+                                .padding(12.dp)
+                                .testTag("trail_style_${style.name.lowercase()}"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                } else if (!isUnlocked) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "Locked",
+                                        tint = palette.text.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.RadioButtonUnchecked,
+                                        contentDescription = "Unselected",
+                                        tint = palette.text.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+
+                                Column {
+                                    Text(
+                                        text = if (lang == Localization.Language.FA) style.displayNameFa else style.displayNameEn,
+                                        color = if (isUnlocked) palette.text else palette.text.copy(alpha = 0.4f),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (!isUnlocked) {
+                                        Text(
+                                            text = Localization.getString("unlocks_at_level", lang, style.requiredLevel),
+                                            color = Color.Red.copy(alpha = 0.6f),
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .border(1.dp, palette.text.copy(alpha = 0.2f), CircleShape)
+                                    .background(if (isUnlocked) (style.color ?: palette.accent) else palette.text.copy(alpha = 0.15f))
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(28.dp))
+
+            // Reset Progression Trigger
+            Button(
+                onClick = { showResetDialog = true },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("reset_progress_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Default.DeleteForever, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = Localization.getString("reset_progress", lang), color = Color.White, fontWeight = FontWeight.Bold)
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
         }
-
-        Spacer(modifier = Modifier.height(32.dp))
-
-        // Reset Progression Trigger
-        Button(
-            onClick = { showResetDialog = true },
-            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .testTag("reset_progress_button"),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Icon(Icons.Default.DeleteForever, contentDescription = null)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(text = Localization.getString("reset_progress", lang), color = Color.White, fontWeight = FontWeight.Bold)
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
     }
 
     // Modal Confirmation dialog for resetting stats
@@ -819,6 +1011,10 @@ fun SettingsView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
 fun LevelSelectView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTierPalette) {
     val lang = viewModel.currentLanguage
     val progressList by viewModel.levelProgressList.collectAsState()
+
+    BackHandler {
+        viewModel.currentScreen = GameScreen.WELCOME
+    }
 
     // Map Room records for direct quick access
     val progressMap = remember(progressList) {
@@ -870,7 +1066,6 @@ fun LevelSelectView(viewModel: MazeViewModel, palette: com.example.ui.theme.Maze
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
                 .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1046,33 +1241,48 @@ fun LevelSelectView(viewModel: MazeViewModel, palette: com.example.ui.theme.Maze
  * --- 4. GAMEPLAY PLAYING VIEW ---
  */
 @Composable
-fun GameplayView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTierPalette) {
+fun GameplayView(
+    viewModel: MazeViewModel,
+    palette: com.example.ui.theme.MazeTierPalette,
+    hasPersistentBottomNav: Boolean = false
+) {
     val lang = viewModel.currentLanguage
     val grid = viewModel.mazeGrid ?: return
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BackHandler {
+        if (viewModel.isPaused) {
+            viewModel.isPaused = false
+        } else {
+            viewModel.exitGameplayToMenu()
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val bottomClearance = if (hasPersistentBottomNav) 18.dp else 4.dp
+        val joystickSize = when {
+            maxHeight < 620.dp -> 140.dp
+            hasPersistentBottomNav || maxHeight < 700.dp -> 152.dp
+            else -> 168.dp
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(16.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
-            // Stats Row: Timer, Level details, Back & Pause buttons
+            // Fixed-height Header Row so timer/title changes NEVER cause canvas size jumps
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .height(58.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = {
-                        if (viewModel.isSpecialStageActive) {
-                            viewModel.currentScreen = GameScreen.SPECIAL_SECTION
-                        } else {
-                            viewModel.currentScreen = GameScreen.LEVEL_SELECT
-                        }
-                    }) {
+                    IconButton(
+                        onClick = { viewModel.exitGameplayToMenu() },
+                        modifier = Modifier.size(48.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
@@ -1083,7 +1293,9 @@ fun GameplayView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                     // Pause Button
                     IconButton(
                         onClick = { viewModel.isPaused = true },
-                        modifier = Modifier.testTag("pause_button")
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("pause_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Pause,
@@ -1093,7 +1305,11 @@ fun GameplayView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                     }
                 }
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
                     Text(
                         text = if (viewModel.isSpecialStageActive) {
                             viewModel.activeSpecialStageName
@@ -1101,12 +1317,15 @@ fun GameplayView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                             Localization.getString("level_number", lang, viewModel.currentLevel)
                         },
                         color = palette.wallColor,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = if (viewModel.isSpecialStageActive) {
-                            "${grid.size} x ${grid.size}"
+                            Localization.formatNumbers("${grid.size} × ${grid.size}", lang)
                         } else {
                             Localization.getString(
                                 "grid_size",
@@ -1115,89 +1334,98 @@ fun GameplayView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                                 DifficultyCurve.getGridSize(viewModel.currentLevel)
                             )
                         },
-                        color = palette.text.copy(alpha = 0.6f),
-                        fontSize = 11.sp
+                        color = palette.text.copy(alpha = 0.65f),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // Dynamic Live Clock & Competitive Challenge Star Countdown
+                // Dynamic Live Clock & Competitive Challenge Star Countdown (stable width)
                 Card(
                     colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.65f)),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     border = borderStroke(1.dp, palette.wallColor.copy(alpha = 0.4f))
                 ) {
                     val tenths = (viewModel.gameTimeTicks % 10).toInt()
                     val totalSec = (viewModel.gameTimeTicks / 10).toInt()
-                    val (threeStarSec, twoStarSec) = if (viewModel.isSpecialStageActive) {
-                        Pair(15, 30)
-                    } else {
-                        DifficultyCurve.getStarThresholds(viewModel.currentLevel)
-                    }
+                    val (threeStarSec, twoStarSec) = viewModel.getActiveStarThresholds()
 
                     Row(
                         modifier = Modifier
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Timer,
                             contentDescription = "Timer",
                             tint = palette.accent,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        
+
                         Text(
                             text = Localization.getString("timer", lang, totalSec, tenths),
                             color = palette.text,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
                             modifier = Modifier.testTag("game_timer_ticks")
                         )
 
-                        // Competitive challenge element: Star countdown timer!
+                        // Competitive challenge element: Star countdown pill (always occupies fixed slot)
                         val (currentStars, nextMilestoneSec, starColor) = when {
                             totalSec < threeStarSec -> Triple(3, threeStarSec, WarmGold)
                             totalSec < twoStarSec -> Triple(2, twoStarSec, Color.LightGray)
-                            else -> Triple(1, 0, Color.Gray.copy(alpha = 0.5f))
+                            else -> Triple(1, 0, Color.Gray.copy(alpha = 0.7f))
                         }
 
-                        if (nextMilestoneSec > 0) {
+                        val badgeText = if (nextMilestoneSec > 0) {
                             val remaining = nextMilestoneSec - totalSec
                             val remainingStr = Localization.formatNumbers(remaining.toString(), lang)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(starColor.copy(alpha = 0.15f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            "${Localization.formatNumbers(currentStars.toString(), lang)}: -${remainingStr}s"
+                        } else {
+                            "${Localization.formatNumbers(currentStars.toString(), lang)}★"
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(starColor.copy(alpha = 0.15f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Star,
-                                        contentDescription = "Next Star",
-                                        tint = starColor,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Text(
-                                        text = "${Localization.formatNumbers(currentStars.toString(), lang)}: -${remainingStr}s",
-                                        color = starColor,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.Star,
+                                    contentDescription = "Star Tier",
+                                    tint = starColor,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = badgeText,
+                                    color = starColor,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                )
                             }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // Smooth Neon Proximity Progress Bar
+            // Smooth Neon Proximity Progress Bar (fixed height)
             val proximityFraction = viewModel.proximityFraction
             val animatedProximity by animateFloatAsState(
                 targetValue = proximityFraction,
@@ -1207,7 +1435,7 @@ fun GameplayView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(
@@ -1216,16 +1444,20 @@ fun GameplayView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (lang == Localization.Language.FA) "فاصله تا خروج" else "Proximity to Exit",
+                        text = Localization.getString("proximity_to_exit", lang),
                         color = palette.text.copy(alpha = 0.7f),
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${(animatedProximity * 100).toInt()}%",
+                        text = Localization.formatNumbers("${(animatedProximity * 100).toInt()}%", lang),
                         color = palette.accent,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        maxLines = 1
                     )
                 }
                 LinearProgressIndicator(
@@ -1240,7 +1472,7 @@ fun GameplayView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Central Canvas Area
             Box(
@@ -1252,23 +1484,28 @@ fun GameplayView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                     .border(0.5.dp, palette.wallColor.copy(alpha = 0.15f), RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                // Procedural maze drawing canvas
-                MazeCanvas(
-                    grid = grid,
-                    playerX = viewModel.playerX,
-                    playerY = viewModel.playerY,
-                    exitX = viewModel.exitX,
-                    exitY = viewModel.exitY,
-                    trail = viewModel.playerTrail,
-                    palette = palette,
-                    particles = viewModel.activeParticles,
-                    controlScheme = viewModel.controlScheme,
-                    onSwipeMove = { dx, dy -> viewModel.movePlayer(dx, dy) },
-                    modifier = Modifier.fillMaxSize(),
-                    level = viewModel.currentLevel,
-                    ballStyle = viewModel.selectedBallStyle,
-                    trailColorStyle = viewModel.selectedTrailColor
-                )
+                // Keep spatial maze canvas in LTR so directions stay visually consistent
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    key(viewModel.mazeSessionId) {
+                        MazeCanvas(
+                            grid = grid,
+                            playerX = viewModel.playerX,
+                            playerY = viewModel.playerY,
+                            exitX = viewModel.exitX,
+                            exitY = viewModel.exitY,
+                            trail = viewModel.playerTrail,
+                            palette = palette,
+                            particles = viewModel.activeParticles,
+                            controlScheme = viewModel.controlScheme,
+                            onSwipeMove = { dx, dy -> viewModel.movePlayer(dx, dy) },
+                            modifier = Modifier.fillMaxSize(),
+                            level = viewModel.currentLevel,
+                            tier = viewModel.getActiveTier(),
+                            ballStyle = viewModel.selectedBallStyle,
+                            trailColorStyle = viewModel.selectedTrailColor
+                        )
+                    }
+                }
 
                 // Render Optional Corner Mini-map Overlay for complex mazes (Tiers 3+)
                 val isComplex = if (viewModel.isSpecialStageActive) grid.size >= 15 else DifficultyCurve.getGridSize(viewModel.currentLevel) >= 21
@@ -1277,7 +1514,7 @@ fun GameplayView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(12.dp)
-                            .size(100.dp)
+                            .size(96.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(palette.cardBg.copy(alpha = 0.9f))
                             .border(1.dp, palette.wallColor.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
@@ -1305,98 +1542,96 @@ fun GameplayView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                 }
 
                 // BRIEF LEVEL COMPLETE OVERLAY WITH AUTO-TRANSITION COUNTDOWN
-                if (viewModel.levelCompleted) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        AnimatedVisibility(
-                            visible = viewModel.levelCompleted,
-                            enter = fadeIn(animationSpec = tween(400)) + scaleIn(initialScale = 0.85f, animationSpec = tween(400)),
-                            exit = fadeOut(animationSpec = tween(300))
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = viewModel.levelCompleted,
+                    enter = fadeIn(animationSpec = tween(350)) + scaleIn(initialScale = 0.88f, animationSpec = tween(350)),
+                    exit = fadeOut(animationSpec = tween(250)),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.78f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Card(
+                            modifier = Modifier
+                                .widthIn(max = 380.dp)
+                                .fillMaxWidth(0.86f)
+                                .padding(16.dp)
+                                .testTag("brief_complete_overlay"),
+                            colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.94f)),
+                            border = borderStroke(2.dp, palette.accent),
+                            shape = RoundedCornerShape(24.dp)
                         ) {
-                            Box(
+                            Column(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.8f)),
-                                contentAlignment = Alignment.Center
+                                    .padding(24.dp)
+                                    .fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                Card(
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.85f)
-                                        .padding(16.dp)
-                                        .testTag("brief_complete_overlay"),
-                                    colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.92f)),
-                                    border = borderStroke(2.dp, palette.accent),
-                                    shape = RoundedCornerShape(24.dp)
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(52.dp)
+                                )
+
+                                Text(
+                                    text = Localization.getString("level_complete_brief", lang),
+                                    color = palette.accent,
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceAround
                                 ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .padding(24.dp)
-                                            .fillMaxWidth(),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.CheckCircle,
-                                            contentDescription = null,
-                                            tint = palette.accent,
-                                            modifier = Modifier.size(56.dp)
-                                        )
-
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         Text(
-                                            text = Localization.getString("level_complete_brief", lang),
-                                            color = palette.accent,
-                                            fontSize = 24.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            textAlign = TextAlign.Center
+                                            text = Localization.getString("time_taken", lang),
+                                            color = palette.text.copy(alpha = 0.65f),
+                                            fontSize = 12.sp
                                         )
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceAround
-                                        ) {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                Text(
-                                                    text = Localization.getString("time_taken", lang),
-                                                    color = palette.text.copy(alpha = 0.6f),
-                                                    fontSize = 12.sp
-                                                )
-                                                val finalSec = (viewModel.completionTimeMs / 1000f)
-                                                val displaySecStr = Localization.formatNumbers(String.format("%.1f", finalSec), lang)
-                                                Text(
-                                                    text = "${displaySecStr}s",
-                                                    color = palette.text,
-                                                    fontSize = 18.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                Text(
-                                                    text = Localization.getString("score", lang),
-                                                    color = palette.text.copy(alpha = 0.6f),
-                                                    fontSize = 12.sp
-                                                )
-                                                val scoreStr = Localization.formatNumbers(viewModel.currentScore.toString(), lang)
-                                                Text(
-                                                    text = scoreStr,
-                                                    color = palette.text,
-                                                    fontSize = 18.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-
-                                        viewModel.autoTransitionCountdown?.let { secondsLeft ->
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            val countdownStr = Localization.getString("next_maze_in", lang, secondsLeft)
-                                            Text(
-                                                text = countdownStr,
-                                                color = palette.text.copy(alpha = 0.8f),
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                textAlign = TextAlign.Center
-                                            )
-                                        }
+                                        val finalSec = (viewModel.completionTimeMs / 1000f)
+                                        val displaySecStr = Localization.formatNumbers(String.format("%.1f", finalSec), lang)
+                                        Text(
+                                            text = "${displaySecStr}s",
+                                            color = palette.text,
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
+
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = Localization.getString("score", lang),
+                                            color = palette.text.copy(alpha = 0.65f),
+                                            fontSize = 12.sp
+                                        )
+                                        val scoreStr = Localization.formatNumbers(viewModel.currentScore.toString(), lang)
+                                        Text(
+                                            text = scoreStr,
+                                            color = palette.text,
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+
+                                viewModel.autoTransitionCountdown?.let { secondsLeft ->
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    val countdownStr = Localization.getString("next_maze_in", lang, secondsLeft)
+                                    Text(
+                                        text = countdownStr,
+                                        color = palette.text.copy(alpha = 0.85f),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        textAlign = TextAlign.Center
+                                    )
                                 }
                             }
                         }
@@ -1404,21 +1639,63 @@ fun GameplayView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Beautiful, fixed Virtual D-pad always at the bottom of the screen!
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                JoystickControls(viewModel = viewModel, palette = palette)
+            // Bottom Controls Area (stable height per mode, with extra clearance above 3-button nav bar)
+            if (viewModel.controlScheme == ControlScheme.JOYSTICK) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = bottomClearance)
+                        .height(joystickSize + 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    // Lock D-Pad spatial directions to LTR so Left/Right never swap in Persian RTL
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        JoystickControls(
+                            viewModel = viewModel,
+                            palette = palette,
+                            padSize = joystickSize
+                        )
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = if (hasPersistentBottomNav) 10.dp else 0.dp)
+                        .height(40.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(palette.cardBg.copy(alpha = 0.55f))
+                            .border(0.5.dp, palette.wallColor.copy(alpha = 0.25f), RoundedCornerShape(20.dp))
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Swipe,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = Localization.getString("swipe_hint", lang),
+                            color = palette.text.copy(alpha = 0.8f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
 
-        // LEVEL COMPLETE FALLBACK FULL VIEW DIALOG
-        if (viewModel.levelCompleted && viewModel.autoTransitionCountdown == null) {
+        // LEVEL COMPLETE FALLBACK FULL VIEW DIALOG (only if explicitly shown)
+        if (viewModel.showFullCompleteDialog) {
             LevelCompleteView(viewModel = viewModel, palette = palette)
         }
 
@@ -1530,14 +1807,7 @@ fun PauseMenuView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTi
 
                 // Return to Menu Button
                 OutlinedButton(
-                    onClick = {
-                        viewModel.isPaused = false
-                        if (viewModel.isSpecialStageActive) {
-                            viewModel.currentScreen = GameScreen.SPECIAL_SECTION
-                        } else {
-                            viewModel.currentScreen = GameScreen.LEVEL_SELECT
-                        }
-                    },
+                    onClick = { viewModel.exitGameplayToMenu() },
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.text),
                     border = borderStroke(1.dp, palette.text.copy(alpha = 0.3f)),
                     modifier = Modifier
@@ -1566,12 +1836,20 @@ fun SpecialSectionView(viewModel: MazeViewModel, palette: com.example.ui.theme.M
     val lang = viewModel.currentLanguage
     val list = viewModel.specialStagesList
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .padding(16.dp)
+    BackHandler {
+        viewModel.currentScreen = GameScreen.WELCOME
+    }
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
     ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 600.dp)
+                .fillMaxSize()
+                .padding(16.dp)
+        ) {
         // Header bar
         Row(
             modifier = Modifier
@@ -1715,12 +1993,16 @@ fun SpecialSectionView(viewModel: MazeViewModel, palette: com.example.ui.theme.M
                                     text = stage.name,
                                     color = palette.text,
                                     fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${stage.gridSize} x ${stage.gridSize} • Seed: ${stage.seed}",
+                                    text = Localization.formatNumbers("${stage.gridSize} × ${stage.gridSize} • #${abs(stage.seed % 1000000)}", lang),
                                     color = palette.text.copy(alpha = 0.6f),
-                                    fontSize = 12.sp
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
 
@@ -1732,7 +2014,7 @@ fun SpecialSectionView(viewModel: MazeViewModel, palette: com.example.ui.theme.M
                                 IconButton(
                                     onClick = { viewModel.startSpecialStage(stage) },
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(48.dp)
                                         .background(palette.accent.copy(alpha = 0.15f), CircleShape)
                                         .testTag("play_special_${stage.id}")
                                 ) {
@@ -1740,7 +2022,7 @@ fun SpecialSectionView(viewModel: MazeViewModel, palette: com.example.ui.theme.M
                                         imageVector = Icons.Default.PlayArrow,
                                         contentDescription = "Play",
                                         tint = palette.accent,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
 
@@ -1748,7 +2030,7 @@ fun SpecialSectionView(viewModel: MazeViewModel, palette: com.example.ui.theme.M
                                 IconButton(
                                     onClick = { viewModel.deleteSpecialStage(stage.id) },
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(48.dp)
                                         .background(Color.Red.copy(alpha = 0.1f), CircleShape)
                                         .testTag("delete_special_${stage.id}")
                                 ) {
@@ -1756,7 +2038,7 @@ fun SpecialSectionView(viewModel: MazeViewModel, palette: com.example.ui.theme.M
                                         imageVector = Icons.Default.Delete,
                                         contentDescription = "Delete",
                                         tint = Color.Red,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
@@ -1764,6 +2046,7 @@ fun SpecialSectionView(viewModel: MazeViewModel, palette: com.example.ui.theme.M
                     }
                 }
             }
+        }
         }
     }
 }
@@ -1818,103 +2101,208 @@ fun MinimapCanvas(
 }
 
 /**
- * --- 6. GLASSMORPHIC JOYSTICK CONTROLS ---
+ * --- 6. SMOOTH HYBRID ANALOG + D-PAD JOYSTICK CONTROLS ---
  */
 @Composable
-fun JoystickControls(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTierPalette) {
+fun JoystickControls(
+    viewModel: MazeViewModel,
+    palette: com.example.ui.theme.MazeTierPalette,
+    padSize: Dp = 160.dp
+) {
+    val density = LocalDensity.current
+    var activeDirection by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var targetKnobOffset by remember { mutableStateOf(Offset.Zero) }
+
+    val animatedKnobOffset by animateOffsetAsState(
+        targetValue = targetKnobOffset,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "joystick_knob_offset"
+    )
+
+    val knobSize = (padSize * 0.28f).coerceIn(38.dp, 46.dp)
+    val arrowBoxSize = (padSize * 0.34f).coerceAtLeast(48.dp)
+    val arrowIconSize = (padSize * 0.22f).coerceIn(30.dp, 36.dp)
+
     Box(
         modifier = Modifier
-            .size(170.dp)
+            .size(padSize)
             .clip(CircleShape)
-            .background(palette.cardBg.copy(alpha = 0.8f))
-            .border(2.dp, palette.wallColor.copy(alpha = 0.35f), CircleShape),
+            .background(palette.cardBg.copy(alpha = 0.82f))
+            .border(
+                width = if (activeDirection != null) 2.5.dp else 2.dp,
+                color = if (activeDirection != null) palette.accent.copy(alpha = 0.65f) else palette.wallColor.copy(alpha = 0.35f),
+                shape = CircleShape
+            )
+            .pointerInput(padSize) {
+                val deadzonePx = with(density) { 12.dp.toPx() }
+                val knobRadiusPx = with(density) { (knobSize / 2).toPx() }
+                val paddingPx = with(density) { 6.dp.toPx() }
+
+                coroutineScope {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val padRadius = min(size.width, size.height) / 2f
+                        val maxTravel = (padRadius - knobRadiusPx - paddingPx).coerceAtLeast(16f)
+
+                        fun resolveDir(delta: Offset): Pair<Int, Int>? {
+                            val dist = hypot(delta.x, delta.y)
+                            if (dist < deadzonePx) return null
+                            return if (abs(delta.x) > abs(delta.y)) {
+                                if (delta.x > 0f) 1 to 0 else -1 to 0
+                            } else {
+                                if (delta.y > 0f) 0 to 1 else 0 to -1
+                            }
+                        }
+
+                        fun clampOffset(delta: Offset): Offset {
+                            val dist = hypot(delta.x, delta.y)
+                            return if (dist <= maxTravel || dist == 0f) {
+                                delta
+                            } else {
+                                val ratio = maxTravel / dist
+                                Offset(delta.x * ratio, delta.y * ratio)
+                            }
+                        }
+
+                        var currentDir: Pair<Int, Int>? = resolveDir(down.position - center)
+                        activeDirection = currentDir
+                        targetKnobOffset = clampOffset(down.position - center)
+
+                        var repeatJob: Job? = null
+                        fun restartRepeat(dir: Pair<Int, Int>?) {
+                            repeatJob?.cancel()
+                            repeatJob = null
+                            if (dir != null) {
+                                repeatJob = launch {
+                                    viewModel.movePlayer(dir.first, dir.second)
+                                    delay(145L)
+                                    while (true) {
+                                        viewModel.movePlayer(dir.first, dir.second)
+                                        delay(75L)
+                                    }
+                                }
+                            }
+                        }
+                        restartRepeat(currentDir)
+
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val activePointer = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull { it.pressed }
+                                if (activePointer == null || !activePointer.pressed) {
+                                    break
+                                }
+                                activePointer.consume()
+                                val delta = activePointer.position - center
+                                targetKnobOffset = clampOffset(delta)
+                                val nextDir = resolveDir(delta)
+                                if (nextDir != currentDir) {
+                                    currentDir = nextDir
+                                    activeDirection = nextDir
+                                    restartRepeat(nextDir)
+                                }
+                            }
+                        } finally {
+                            repeatJob?.cancel()
+                            activeDirection = null
+                            targetKnobOffset = Offset.Zero
+                        }
+                    }
+                }
+            },
         contentAlignment = Alignment.Center
     ) {
         // D-Pad North
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .size(56.dp)
-                .clip(CircleShape)
-                .holdToRepeat(onClick = { viewModel.movePlayer(0, -1) })
+                .size(arrowBoxSize)
+                .semantics { onClick { viewModel.movePlayer(0, -1); true } }
                 .testTag("joystick_up"),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Up", tint = palette.wallColor, modifier = Modifier.size(38.dp))
+            Icon(
+                Icons.Default.KeyboardArrowUp,
+                contentDescription = "Up",
+                tint = if (activeDirection == 0 to -1) palette.accent else palette.wallColor,
+                modifier = Modifier.size(arrowIconSize)
+            )
         }
 
         // D-Pad East
         Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .size(56.dp)
-                .clip(CircleShape)
-                .holdToRepeat(onClick = { viewModel.movePlayer(1, 0) })
+                .size(arrowBoxSize)
+                .semantics { onClick { viewModel.movePlayer(1, 0); true } }
                 .testTag("joystick_right"),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Right", tint = palette.wallColor, modifier = Modifier.size(38.dp))
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Right",
+                tint = if (activeDirection == 1 to 0) palette.accent else palette.wallColor,
+                modifier = Modifier.size(arrowIconSize)
+            )
         }
 
         // D-Pad South
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .size(56.dp)
-                .clip(CircleShape)
-                .holdToRepeat(onClick = { viewModel.movePlayer(0, 1) })
+                .size(arrowBoxSize)
+                .semantics { onClick { viewModel.movePlayer(0, 1); true } }
                 .testTag("joystick_down"),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Down", tint = palette.wallColor, modifier = Modifier.size(38.dp))
+            Icon(
+                Icons.Default.KeyboardArrowDown,
+                contentDescription = "Down",
+                tint = if (activeDirection == 0 to 1) palette.accent else palette.wallColor,
+                modifier = Modifier.size(arrowIconSize)
+            )
         }
 
         // D-Pad West
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .size(56.dp)
-                .clip(CircleShape)
-                .holdToRepeat(onClick = { viewModel.movePlayer(-1, 0) })
+                .size(arrowBoxSize)
+                .semantics { onClick { viewModel.movePlayer(-1, 0); true } }
                 .testTag("joystick_left"),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "Left", tint = palette.wallColor, modifier = Modifier.size(38.dp))
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = "Left",
+                tint = if (activeDirection == -1 to 0) palette.accent else palette.wallColor,
+                modifier = Modifier.size(arrowIconSize)
+            )
         }
 
-        // Center Indicator Orb
+        // Smooth Draggable Thumbstick Knob
         Box(
             modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(palette.accent.copy(alpha = 0.25f))
-                .border(1.5.dp, palette.accent, CircleShape)
-        )
-    }
-}
-
-/**
- * Custom Modifier extending PointerInput to trigger clicks continuously while held down.
- */
-fun Modifier.holdToRepeat(
-    initialDelay: Long = 130L,
-    repeatDelay: Long = 40L,
-    onClick: () -> Unit
-): Modifier = this.pointerInput(Unit) {
-    coroutineScope {
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false)
-            val job = launch {
-                onClick()
-                delay(initialDelay)
-                while (true) {
-                    onClick()
-                    delay(repeatDelay)
+                .offset {
+                    IntOffset(
+                        animatedKnobOffset.x.roundToInt(),
+                        animatedKnobOffset.y.roundToInt()
+                    )
                 }
-            }
-            waitForUpOrCancellation()
-            job.cancel()
-        }
+                .size(knobSize)
+                .clip(CircleShape)
+                .background(
+                    if (activeDirection != null) palette.accent.copy(alpha = 0.45f)
+                    else palette.accent.copy(alpha = 0.25f)
+                )
+                .border(2.dp, palette.accent, CircleShape)
+        )
     }
 }
 
@@ -2105,7 +2493,7 @@ fun LevelCompleteView(viewModel: MazeViewModel, palette: com.example.ui.theme.Ma
                         .testTag("next_level_action"),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Icon(Icons.Default.ArrowForward, contentDescription = null, tint = if (viewModel.isDarkTheme) Color.Black else Color.White)
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = if (viewModel.isDarkTheme) Color.Black else Color.White)
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = Localization.getString("next_level", lang),
@@ -2297,6 +2685,7 @@ fun LeaderboardOverlay(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
+                                modifier = Modifier.weight(1f),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -2307,18 +2696,22 @@ fun LeaderboardOverlay(
                                     fontSize = 11.sp
                                 )
                                 Text(
-                                    text = if (entry.isPersonalBest) Localization.getString("personal_best", lang) else if (isUser) "You" else entry.name,
+                                    text = if (entry.isPersonalBest) Localization.getString("personal_best", lang) else if (isUser) Localization.getString("you_label", lang) else entry.name,
                                     color = if (isUser) palette.accent else palette.text,
                                     fontWeight = if (isUser) FontWeight.Bold else FontWeight.Normal,
                                     fontSize = 10.sp,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "${displaySecStr}s",
                                 color = if (isUser) palette.accent else palette.text.copy(alpha = 0.8f),
                                 fontWeight = if (isUser) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = 10.sp
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
