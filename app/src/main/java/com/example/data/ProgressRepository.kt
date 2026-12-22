@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.Flow
 class ProgressRepository(private val progressDao: ProgressDao) {
 
     val allProgress: Flow<List<LevelProgress>> = progressDao.getAllProgress()
+    val allSpecialStages: Flow<List<SpecialStage>> = progressDao.getAllSpecialStages()
+    val allDailyChallenges: Flow<List<DailyChallenge>> = progressDao.getAllDailyChallenges()
+    val allAchievements: Flow<List<AchievementRecord>> = progressDao.getAllAchievements()
 
     suspend fun getProgressForLevel(level: Int): LevelProgress? {
         return progressDao.getProgressForLevel(level)
@@ -30,8 +33,7 @@ class ProgressRepository(private val progressDao: ProgressDao) {
         } else {
             existing.bestSteps
         }
-        
-        // Save current level progress
+
         progressDao.insertOrUpdate(
             LevelProgress(
                 level = level,
@@ -43,7 +45,6 @@ class ProgressRepository(private val progressDao: ProgressDao) {
             )
         )
 
-        // Insert this run into history
         progressDao.insertRun(
             LevelRun(
                 level = level,
@@ -55,7 +56,6 @@ class ProgressRepository(private val progressDao: ProgressDao) {
             )
         )
 
-        // Automatically unlock the next level
         val nextLevel = level + 1
         val nextExisting = progressDao.getProgressForLevel(nextLevel)
         if (nextExisting == null || !nextExisting.isUnlocked) {
@@ -72,16 +72,10 @@ class ProgressRepository(private val progressDao: ProgressDao) {
         }
     }
 
-    /**
-     * Retrieves the top 5 runs for a specific level.
-     */
     fun getTopRunsForLevel(level: Int, limit: Int = 5): Flow<List<LevelRun>> {
         return progressDao.getTopRunsForLevel(level, limit)
     }
 
-    /**
-     * Seeds the initial progress with Level 1 unlocked, if empty.
-     */
     suspend fun initializeProgress() {
         val level1 = progressDao.getProgressForLevel(1)
         if (level1 == null) {
@@ -96,24 +90,78 @@ class ProgressRepository(private val progressDao: ProgressDao) {
         }
     }
 
-    /**
-     * Deletes all local records and re-initializes Level 1 progress.
-     */
     suspend fun resetProgress() {
         progressDao.clearAll()
         progressDao.clearAllRuns()
         progressDao.clearAllSpecialStages()
+        progressDao.clearAllDailyChallenges()
+        progressDao.clearAllAchievements()
         initializeProgress()
     }
 
     // Special custom random stage repository methods
-    val allSpecialStages: Flow<List<SpecialStage>> = progressDao.getAllSpecialStages()
-
     suspend fun insertSpecialStage(stage: SpecialStage): Long {
         return progressDao.insertSpecialStage(stage)
     }
 
+    suspend fun recordSpecialStageCompletion(id: Long, stars: Int, timeMs: Long, steps: Int) {
+        progressDao.updateSpecialStageRecord(id, stars, timeMs, steps)
+    }
+
     suspend fun deleteSpecialStage(id: Long) {
         progressDao.deleteSpecialStage(id)
+    }
+
+    // Daily Challenge persistence
+    suspend fun saveDailyChallengeResult(
+        dateKey: String,
+        seed: Long,
+        gridSize: Int,
+        stars: Int,
+        timeMs: Long,
+        steps: Int,
+        score: Int
+    ) {
+        val existing = progressDao.getDailyChallenge(dateKey)
+        val bestTime = if (existing == null || existing.bestTimeMs == 0L || timeMs < existing.bestTimeMs) timeMs else existing.bestTimeMs
+        val bestSteps = if (existing == null || existing.bestSteps == 0 || steps < existing.bestSteps) steps else existing.bestSteps
+        val maxStars = if (existing == null || stars > existing.stars) stars else existing.stars
+        val highScore = if (existing == null || score > existing.score) score else existing.score
+
+        progressDao.insertOrUpdateDaily(
+            DailyChallenge(
+                dateKey = dateKey,
+                seed = seed,
+                gridSize = gridSize,
+                completed = true,
+                bestTimeMs = bestTime,
+                bestSteps = bestSteps,
+                stars = maxStars,
+                score = highScore
+            )
+        )
+    }
+
+    // Achievements
+    suspend fun unlockAchievement(id: String) {
+        val existing = progressDao.getAchievement(id)
+        if (existing == null || !existing.unlocked) {
+            progressDao.insertAchievement(
+                AchievementRecord(
+                    id = id,
+                    unlocked = true,
+                    unlockedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    // Preferences (preserved permanently across app updates)
+    suspend fun getPreferencesMap(): Map<String, String> {
+        return progressDao.getAllPreferences().associate { it.key to it.value }
+    }
+
+    suspend fun setPreference(key: String, value: String) {
+        progressDao.setPreference(AppPreference(key, value))
     }
 }

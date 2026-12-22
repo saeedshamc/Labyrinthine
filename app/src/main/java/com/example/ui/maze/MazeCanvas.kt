@@ -20,9 +20,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -44,9 +46,12 @@ import androidx.compose.material.icons.filled.CenterFocusStrong
 import com.example.data.MazeCell
 import com.example.ui.theme.MazeTierPalette
 import com.example.util.DifficultyCurve
+import com.example.util.MazePortalPair
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 /**
  * High-performance, Canvas-based Maze Renderer.
@@ -69,7 +74,14 @@ fun MazeCanvas(
     level: Int = 1,
     tier: Int = DifficultyCurve.getTier(level),
     ballStyle: BallStyle = BallStyle.CLASSIC,
-    trailColorStyle: TrailColorStyle = TrailColorStyle.MATCH_THEME
+    trailColorStyle: TrailColorStyle = TrailColorStyle.MATCH_THEME,
+    hasFog: Boolean = false,
+    fogRadiusCells: Float = 2.8f,
+    uncollectedKeys: List<Pair<Int, Int>> = emptyList(),
+    portalPairs: List<MazePortalPair> = emptyList(),
+    hintPath: List<Pair<Int, Int>> = emptyList(),
+    isExitUnlocked: Boolean = true,
+    isDarkTheme: Boolean = true
 ) {
     val gridSize = grid.size
     val density = LocalDensity.current
@@ -211,9 +223,86 @@ fun MazeCanvas(
                 )
             }
 
-            // --- 2. DRAW ENTRANCE / EXIT PORTALS ---
-            // Exit visual indicator has been hidden as per player request to hide exit location.
-            // Players must discover the physical doorway gap leading outside the maze borders!
+            // --- 2. DRAW TELEPORT PORTALS ---
+            portalPairs.forEach { pair ->
+                val portalColor = if (pair.colorIndex == 0) Color(0xFF06B6D4) else Color(0xFFD946EF)
+                listOf(pair.pointA, pair.pointB).forEach { (pxCell, pyCell) ->
+                    val pcx = pxCell * cellSize + cameraX + cellSize / 2f
+                    val pcy = pyCell * cellSize + cameraY + cellSize / 2f
+                    val outerR = cellSize * 0.38f * (0.92f + 0.10f * pulseScale)
+                    drawCircle(
+                        color = portalColor.copy(alpha = 0.22f),
+                        radius = outerR * 1.2f,
+                        center = Offset(pcx, pcy)
+                    )
+                    drawCircle(
+                        color = portalColor,
+                        radius = outerR,
+                        center = Offset(pcx, pcy),
+                        style = Stroke(width = max(2f, cellSize * 0.08f))
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.85f),
+                        radius = outerR * 0.35f,
+                        center = Offset(pcx, pcy)
+                    )
+                }
+            }
+
+            // --- 2.5. DRAW COLLECTIBLE KEYS ---
+            uncollectedKeys.forEach { (kx, ky) ->
+                val kcx = kx * cellSize + cameraX + cellSize / 2f
+                val kcy = ky * cellSize + cameraY + cellSize / 2f
+                val keyR = cellSize * 0.28f * (0.95f + 0.08f * pulseScale)
+                // Soft golden halo
+                drawCircle(
+                    color = Color(0xFFFBBF24).copy(alpha = 0.25f),
+                    radius = keyR * 1.65f,
+                    center = Offset(kcx, kcy)
+                )
+                // Glowing diamond key emblem
+                val keyPath = Path().apply {
+                    moveTo(kcx, kcy - keyR)
+                    lineTo(kcx + keyR * 0.85f, kcy)
+                    lineTo(kcx, kcy + keyR)
+                    lineTo(kcx - keyR * 0.85f, kcy)
+                    close()
+                }
+                drawPath(keyPath, color = Color(0xFFF59E0B))
+                drawPath(keyPath, color = Color.White.copy(alpha = 0.9f), style = Stroke(width = max(1.5f, cellSize * 0.05f)))
+                drawCircle(
+                    color = Color(0xFFFEF3C7),
+                    radius = keyR * 0.28f,
+                    center = Offset(kcx, kcy)
+                )
+            }
+
+            // --- 2.75. DRAW ACTIVE HINT PATH ---
+            if (hintPath.size >= 2) {
+                val hPath = Path()
+                hintPath.forEachIndexed { idx, (hx, hy) ->
+                    val pxH = hx * cellSize + cameraX + cellSize / 2f
+                    val pyH = hy * cellSize + cameraY + cellSize / 2f
+                    if (idx == 0) hPath.moveTo(pxH, pyH) else hPath.lineTo(pxH, pyH)
+                }
+                drawPath(
+                    path = hPath,
+                    color = Color(0xFF38BDF8).copy(alpha = 0.35f + 0.25f * pulseScale.coerceIn(0f, 1f)),
+                    style = Stroke(
+                        width = max(3f, cellSize * 0.22f),
+                        cap = StrokeCap.Round
+                    )
+                )
+                drawPath(
+                    path = hPath,
+                    color = Color(0xFFE0F2FE).copy(alpha = 0.95f),
+                    style = Stroke(
+                        width = max(1.5f, cellSize * 0.08f),
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(cellSize * 0.25f, cellSize * 0.18f), 0f)
+                    )
+                )
+            }
 
             // --- 3. DRAW MAZE WALLS (PREMIUM GLOW EFFECT) ---
             val wallStrokeWidth = max(2f, cellSize * 0.10f)
@@ -225,22 +314,37 @@ fun MazeCanvas(
                     val cx = cell.x * cellSize + cameraX
                     val cy = cell.y * cellSize + cameraY
 
-                    // Top Wall
                     if (cell.topWall) {
                         drawMazeWall(cx, cy, cx + cellSize, cy, wallStrokeWidth, glowWidth, palette.wallColor, palette.wallGlowColor, tier)
                     }
-                    // Bottom Wall
                     if (cell.bottomWall) {
                         drawMazeWall(cx, cy + cellSize, cx + cellSize, cy + cellSize, wallStrokeWidth, glowWidth, palette.wallColor, palette.wallGlowColor, tier)
                     }
-                    // Left Wall
                     if (cell.leftWall) {
                         drawMazeWall(cx, cy, cx, cy + cellSize, wallStrokeWidth, glowWidth, palette.wallColor, palette.wallGlowColor, tier)
                     }
-                    // Right Wall
                     if (cell.rightWall) {
                         drawMazeWall(cx + cellSize, cy, cx + cellSize, cy + cellSize, wallStrokeWidth, glowWidth, palette.wallColor, palette.wallGlowColor, tier)
                     }
+                }
+            }
+
+            // --- 3.5. DRAW LOCKED EXIT GATE BARRIER (when keys are still missing) ---
+            if (!isExitUnlocked && exitX in 0 until gridSize && exitY in 0 until gridSize) {
+                val exCell = grid[exitX][exitY]
+                val ecx = exitX * cellSize + cameraX
+                val ecy = exitY * cellSize + cameraY
+                val gateColor = Color(0xFFF59E0B)
+                val gateGlow = gateColor.copy(alpha = 0.45f)
+                when {
+                    !exCell.bottomWall && exitY == gridSize - 1 ->
+                        drawMazeWall(ecx, ecy + cellSize, ecx + cellSize, ecy + cellSize, wallStrokeWidth * 1.3f, glowWidth, gateColor, gateGlow, 4)
+                    !exCell.topWall && exitY == 0 ->
+                        drawMazeWall(ecx, ecy, ecx + cellSize, ecy, wallStrokeWidth * 1.3f, glowWidth, gateColor, gateGlow, 4)
+                    !exCell.rightWall && exitX == gridSize - 1 ->
+                        drawMazeWall(ecx + cellSize, ecy, ecx + cellSize, ecy + cellSize, wallStrokeWidth * 1.3f, glowWidth, gateColor, gateGlow, 4)
+                    !exCell.leftWall && exitX == 0 ->
+                        drawMazeWall(ecx, ecy, ecx, ecy + cellSize, wallStrokeWidth * 1.3f, glowWidth, gateColor, gateGlow, 4)
                 }
             }
 
@@ -315,7 +419,7 @@ fun MazeCanvas(
                     val pCanvasY = p.y * cellSize + cameraY
                     val particleColor = when (p.colorType) {
                         1 -> palette.accent.copy(alpha = p.alpha)
-                        2 -> androidx.compose.ui.graphics.Color.White.copy(alpha = p.alpha)
+                        2 -> Color.White.copy(alpha = p.alpha)
                         else -> palette.playerColor.copy(alpha = p.alpha)
                     }
                     drawCircle(
@@ -325,22 +429,42 @@ fun MazeCanvas(
                     )
                 }
             }
+
+            // --- 6. FOG OF WAR / FLASHLIGHT OVERLAY (Level 10+) ---
+            if (hasFog) {
+                val hintBoost = if (hintPath.isNotEmpty()) 1.65f else 0f
+                val lightRadius = (fogRadiusCells + hintBoost) * cellSize
+                val fogBaseColor = if (isDarkTheme) Color(0xFF020408) else Color(0xFF0F172A)
+                val fogBrush = Brush.radialGradient(
+                    0.0f to Color.Transparent,
+                    0.52f to fogBaseColor.copy(alpha = 0.08f),
+                    0.82f to fogBaseColor.copy(alpha = 0.72f),
+                    1.0f to fogBaseColor.copy(alpha = 0.94f),
+                    center = Offset(px, py),
+                    radius = max(cellSize * 1.8f, lightRadius)
+                )
+                drawRect(
+                    brush = fogBrush,
+                    topLeft = Offset.Zero,
+                    size = Size(canvasWidth, canvasHeight)
+                )
+            }
         }
 
         // Floating Zoom Controls Overlay on the middle-right edge of the maze
         Column(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .padding(end = 12.dp)
-                .background(palette.cardBg.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
-                .border(1.2.dp, palette.wallColor.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                .padding(6.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(end = 10.dp)
+                .background(palette.cardBg.copy(alpha = 0.78f), RoundedCornerShape(14.dp))
+                .border(1.2.dp, palette.wallColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                .padding(vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             IconButton(
                 onClick = { scale = (scale + 0.15f).coerceIn(0.3f, 3.5f) },
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Add,
@@ -350,11 +474,11 @@ fun MazeCanvas(
                 )
             }
             IconButton(
-                onClick = { 
+                onClick = {
                     scale = autoBaseScale
                     panOffset = Offset.Zero
                 },
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.CenterFocusStrong,
@@ -365,7 +489,7 @@ fun MazeCanvas(
             }
             IconButton(
                 onClick = { scale = (scale - 0.15f).coerceIn(0.3f, 3.5f) },
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Remove,

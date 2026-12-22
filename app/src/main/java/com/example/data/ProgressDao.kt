@@ -7,7 +7,7 @@ import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Data Access Object (DAO) for the level_progress table.
+ * Data Access Object (DAO) for all persistent game data.
  * Implements reactive Flow queries and asynchronous suspending transactions.
  */
 @Dao
@@ -38,14 +38,60 @@ interface ProgressDao {
     @Query("SELECT * FROM special_stages ORDER BY timestamp DESC")
     fun getAllSpecialStages(): Flow<List<SpecialStage>>
 
+    @Query("SELECT * FROM special_stages WHERE id = :id LIMIT 1")
+    suspend fun getSpecialStageById(id: Long): SpecialStage?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSpecialStage(stage: SpecialStage): Long
+
+    @Query(
+        """
+        UPDATE special_stages 
+        SET bestTimeMs = CASE WHEN bestTimeMs = 0 OR :timeMs < bestTimeMs THEN :timeMs ELSE bestTimeMs END,
+            stars = CASE WHEN :stars > stars THEN :stars ELSE stars END,
+            bestSteps = CASE WHEN bestSteps = 0 OR :steps < bestSteps THEN :steps ELSE bestSteps END,
+            completions = completions + 1
+        WHERE id = :id
+        """
+    )
+    suspend fun updateSpecialStageRecord(id: Long, stars: Int, timeMs: Long, steps: Int)
 
     @Query("DELETE FROM special_stages WHERE id = :id")
     suspend fun deleteSpecialStage(id: Long)
 
     @Query("DELETE FROM special_stages")
     suspend fun clearAllSpecialStages()
+
+    // Daily challenges
+    @Query("SELECT * FROM daily_challenges ORDER BY dateKey DESC")
+    fun getAllDailyChallenges(): Flow<List<DailyChallenge>>
+
+    @Query("SELECT * FROM daily_challenges WHERE dateKey = :dateKey LIMIT 1")
+    suspend fun getDailyChallenge(dateKey: String): DailyChallenge?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdateDaily(daily: DailyChallenge)
+
+    @Query("DELETE FROM daily_challenges")
+    suspend fun clearAllDailyChallenges()
+
+    // Achievements
+    @Query("SELECT * FROM achievements")
+    fun getAllAchievements(): Flow<List<AchievementRecord>>
+
+    @Query("SELECT * FROM achievements WHERE id = :id LIMIT 1")
+    suspend fun getAchievement(id: String): AchievementRecord?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAchievement(record: AchievementRecord)
+
+    @Query("DELETE FROM achievements")
+    suspend fun clearAllAchievements()
+
+    // Persistent preferences
+    @Query("SELECT * FROM app_preferences")
+    suspend fun getAllPreferences(): List<AppPreference>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun setPreference(pref: AppPreference)
 }
-
-

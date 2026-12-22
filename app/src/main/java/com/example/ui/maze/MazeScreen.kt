@@ -36,12 +36,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -59,6 +61,8 @@ import com.example.ui.theme.MazePalettes
 import com.example.ui.theme.WarmGold
 import com.example.util.DifficultyCurve
 import com.example.util.Localization
+import com.example.util.MazeMechanics
+import com.example.util.SpecialDifficulty
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
@@ -119,6 +123,43 @@ fun MazeScreen(viewModel: MazeViewModel) {
                     GameScreen.SETTINGS -> SettingsView(viewModel, activePalette)
                     GameScreen.SPECIAL_SECTION -> SpecialSectionView(viewModel, activePalette)
                 }
+            }
+
+            // Floating Feedback Banner (Keys, Portals, Achievement Unlocked, Seed Copied)
+            val bannerText = viewModel.feedbackBannerText
+            androidx.compose.animation.AnimatedVisibility(
+                visible = bannerText != null,
+                enter = fadeIn(tween(180)) + slideInVertically { -it },
+                exit = fadeOut(tween(180)) + slideOutVertically { -it },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp, start = 16.dp, end = 16.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = activePalette.cardBg.copy(alpha = 0.96f),
+                    border = borderStroke(1.5.dp, activePalette.accent),
+                    shadowElevation = 8.dp
+                ) {
+                    Text(
+                        text = bannerText.orEmpty(),
+                        color = activePalette.text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            // Achievements Gallery Dialog
+            if (viewModel.showAchievementsDialog) {
+                AchievementsDialog(
+                    viewModel = viewModel,
+                    palette = activePalette,
+                    onDismiss = { viewModel.showAchievementsDialog = false }
+                )
             }
 
             // SEAMLESS FADE-IN / FADE-OUT LEVEL TRANSITION OVERLAY
@@ -243,7 +284,11 @@ fun WelcomeView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTier
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = if (viewModel.isTimeTrialMode) Localization.getString("time_trial_mode", lang) else Localization.getString("standard_mode", lang),
+                        text = when (viewModel.gameMode) {
+                            GameMode.STANDARD -> Localization.getString("standard_mode", lang)
+                            GameMode.TIME_TRIAL -> Localization.getString("time_trial_mode", lang)
+                            GameMode.LIMITED_MOVES -> Localization.getString("limited_moves_mode", lang)
+                        },
                         color = palette.wallColor,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
@@ -259,60 +304,41 @@ fun WelcomeView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTier
                             .padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        // Standard Tab
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 38.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (!viewModel.isTimeTrialMode) palette.accent else Color.Transparent)
-                                .clickable {
-                                    viewModel.isTimeTrialMode = false
-                                }
-                                .padding(horizontal = 8.dp, vertical = 8.dp)
-                                .testTag("mode_tab_standard"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = Localization.getString("standard_mode", lang),
-                                color = if (!viewModel.isTimeTrialMode) (if (viewModel.isDarkTheme) Color.Black else Color.White) else palette.text.copy(alpha = 0.6f),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        // Time Trial Tab
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 38.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (viewModel.isTimeTrialMode) palette.accent else Color.Transparent)
-                                .clickable {
-                                    viewModel.isTimeTrialMode = true
-                                }
-                                .padding(horizontal = 8.dp, vertical = 8.dp)
-                                .testTag("mode_tab_timetrial"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = Localization.getString("time_trial", lang),
-                                color = if (viewModel.isTimeTrialMode) (if (viewModel.isDarkTheme) Color.Black else Color.White) else palette.text.copy(alpha = 0.6f),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        val tabs = listOf(
+                            Triple(GameMode.STANDARD, "standard_mode", "mode_tab_standard"),
+                            Triple(GameMode.TIME_TRIAL, "time_trial", "mode_tab_timetrial"),
+                            Triple(GameMode.LIMITED_MOVES, "limited_moves", "mode_tab_limited")
+                        )
+                        tabs.forEach { (mode, key, tag) ->
+                            val selected = viewModel.gameMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) palette.accent else Color.Transparent)
+                                    .clickable { viewModel.gameMode = mode }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                                    .testTag(tag),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = Localization.getString(key, lang),
+                                    color = if (selected) (if (viewModel.isDarkTheme) Color.Black else Color.White) else palette.text.copy(alpha = 0.65f),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
-            // Quick Launch Buttons
+            // Quick Launch Button
             Button(
                 onClick = { viewModel.startLevel(viewModel.currentLevel) },
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
@@ -334,7 +360,7 @@ fun WelcomeView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTier
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -381,7 +407,66 @@ fun WelcomeView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTier
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Daily Challenge + Achievements Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { viewModel.startDailyChallenge() },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = WarmGold),
+                    border = borderStroke(1.2.dp, WarmGold.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("daily_challenge_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = if (viewModel.isTodayDailyCompleted) Icons.Default.Verified else Icons.Default.Today,
+                        contentDescription = null,
+                        tint = WarmGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (viewModel.isTodayDailyCompleted) {
+                            Localization.getString("daily_completed", lang)
+                        } else {
+                            Localization.getString("daily_challenge", lang)
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { viewModel.showAchievementsDialog = true },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.wallColor),
+                    border = borderStroke(1.2.dp, palette.wallColor.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("achievements_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.EmojiEvents, contentDescription = null, tint = WarmGold, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${Localization.getString("achievements", lang)} (${Localization.formatNumbers(viewModel.unlockedAchievementIds.size.toString(), lang)})",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Special Section Button (Random Procedural Stage Generation)
             Button(
@@ -404,6 +489,16 @@ fun WelcomeView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTier
                     color = if (viewModel.isDarkTheme) Color.Black else Color.White
                 )
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Subtle Level 10+ mechanics badge
+            Text(
+                text = "${Localization.getString("level_number", lang, 10)}+: ${Localization.getString("level10_mechanics", lang)}",
+                color = palette.text.copy(alpha = 0.52f),
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center
+            )
         }
     }
 }
@@ -679,6 +774,42 @@ fun SettingsView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                             onCheckedChange = { viewModel.soundEnabled = it },
                             colors = SwitchDefaults.colors(checkedThumbColor = palette.accent, checkedTrackColor = palette.accent.copy(alpha = 0.4f)),
                             modifier = Modifier.testTag("sound_switch")
+                        )
+                    }
+
+                    HorizontalDivider(color = palette.text.copy(alpha = 0.1f))
+
+                    // Option 4.5: Ambient Background Music Toggle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                if (viewModel.musicEnabled) Icons.Default.MusicNote else Icons.Default.MusicOff,
+                                contentDescription = null,
+                                tint = palette.wallColor
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = Localization.getString("background_music", lang),
+                                color = palette.text,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = viewModel.musicEnabled,
+                            onCheckedChange = { viewModel.musicEnabled = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = palette.accent, checkedTrackColor = palette.accent.copy(alpha = 0.4f)),
+                            modifier = Modifier.testTag("music_switch")
                         )
                     }
 
@@ -971,6 +1102,16 @@ fun SettingsView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(text = Localization.getString("reset_progress", lang), color = Color.White, fontWeight = FontWeight.Bold)
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = Localization.getString("data_safe_note", lang),
+                color = palette.text.copy(alpha = 0.6f),
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
 
             Spacer(modifier = Modifier.height(24.dp))
         }
@@ -1311,7 +1452,7 @@ fun GameplayView(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text = if (viewModel.isSpecialStageActive) {
+                        text = if (viewModel.isSpecialStageActive || viewModel.isDailyChallengeActive) {
                             viewModel.activeSpecialStageName
                         } else {
                             Localization.getString("level_number", lang, viewModel.currentLevel)
@@ -1324,7 +1465,7 @@ fun GameplayView(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (viewModel.isSpecialStageActive) {
+                        text = if (viewModel.isSpecialStageActive || viewModel.isDailyChallengeActive) {
                             Localization.formatNumbers("${grid.size} × ${grid.size}", lang)
                         } else {
                             Localization.getString(
@@ -1502,7 +1643,120 @@ fun GameplayView(
                             level = viewModel.currentLevel,
                             tier = viewModel.getActiveTier(),
                             ballStyle = viewModel.selectedBallStyle,
-                            trailColorStyle = viewModel.selectedTrailColor
+                            trailColorStyle = viewModel.selectedTrailColor,
+                            hasFog = viewModel.activeMechanics.hasFog,
+                            fogRadiusCells = viewModel.activeMechanics.fogRadiusCells,
+                            uncollectedKeys = viewModel.activeMechanics.keyLocations.filter { it !in viewModel.collectedKeys },
+                            portalPairs = viewModel.activeMechanics.portalPairs,
+                            hintPath = viewModel.activeHintPath,
+                            isExitUnlocked = viewModel.isExitUnlocked,
+                            isDarkTheme = viewModel.isDarkTheme
+                        )
+                    }
+                }
+
+                // Top-Start Mechanics HUD Chips (Keys, Fog badge, Limited Moves counter)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val totalKeys = viewModel.activeMechanics.keyLocations.size
+                    if (totalKeys > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = palette.cardBg.copy(alpha = 0.88f),
+                            border = borderStroke(1.dp, WarmGold.copy(alpha = 0.65f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Key,
+                                    contentDescription = "Keys",
+                                    tint = if (viewModel.isExitUnlocked) palette.accent else WarmGold,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = Localization.getString("keys_progress", lang, viewModel.collectedKeys.size, totalKeys),
+                                    color = palette.text,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    if (viewModel.isLimitedMovesMode) {
+                        val isLow = viewModel.remainingMoves <= 5
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = palette.cardBg.copy(alpha = 0.88f),
+                            border = borderStroke(1.dp, if (isLow) MaterialTheme.colorScheme.error else palette.accent)
+                        ) {
+                            Text(
+                                text = Localization.getString("moves_left", lang, viewModel.remainingMoves),
+                                color = if (isLow) MaterialTheme.colorScheme.error else palette.text,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (viewModel.activeMechanics.hasFog) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = palette.cardBg.copy(alpha = 0.82f),
+                            border = borderStroke(1.dp, palette.wallColor.copy(alpha = 0.35f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FlashlightOn,
+                                contentDescription = Localization.getString("fog_active", lang),
+                                tint = palette.accent,
+                                modifier = Modifier
+                                    .padding(5.dp)
+                                    .size(14.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Bottom-Start Hint Pulse Action Button (48.dp touch target)
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = if (viewModel.hintsRemaining > 0) palette.cardBg.copy(alpha = 0.88f) else palette.cardBg.copy(alpha = 0.4f),
+                    border = borderStroke(1.2.dp, if (viewModel.hintsRemaining > 0) Color(0xFF38BDF8) else palette.text.copy(alpha = 0.2f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable(enabled = viewModel.hintsRemaining > 0 && !viewModel.levelCompleted) {
+                            viewModel.activateHint()
+                        }
+                        .testTag("hint_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lightbulb,
+                            contentDescription = Localization.getString("hint", lang),
+                            tint = if (viewModel.hintsRemaining > 0) Color(0xFF38BDF8) else palette.text.copy(alpha = 0.35f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = Localization.getString("hints_left", lang, viewModel.hintsRemaining),
+                            color = palette.text,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
@@ -1514,7 +1768,7 @@ fun GameplayView(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(12.dp)
-                            .size(96.dp)
+                            .size(88.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(palette.cardBg.copy(alpha = 0.9f))
                             .border(1.dp, palette.wallColor.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
@@ -1531,7 +1785,7 @@ fun GameplayView(
                 }
 
                 // Render Time Trial Leaderboard Overlay
-                if (viewModel.isTimeTrialMode && !viewModel.isSpecialStageActive) {
+                if (viewModel.isTimeTrialMode && !viewModel.isSpecialStageActive && !viewModel.isDailyChallengeActive) {
                     LeaderboardOverlay(
                         viewModel = viewModel,
                         palette = palette,
@@ -1541,11 +1795,11 @@ fun GameplayView(
                     )
                 }
 
-                // BRIEF LEVEL COMPLETE OVERLAY WITH AUTO-TRANSITION COUNTDOWN
+                // BRIEF LEVEL COMPLETE OVERLAY WITH EFFICIENCY + PATH REPLAY + NEXT NOW
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = viewModel.levelCompleted,
-                    enter = fadeIn(animationSpec = tween(350)) + scaleIn(initialScale = 0.88f, animationSpec = tween(350)),
-                    exit = fadeOut(animationSpec = tween(250)),
+                    visible = viewModel.levelCompleted && !viewModel.showPathReplayDialog,
+                    enter = fadeIn(animationSpec = tween(320)) + scaleIn(initialScale = 0.88f, animationSpec = tween(320)),
+                    exit = fadeOut(animationSpec = tween(220)),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     Box(
@@ -1556,35 +1810,47 @@ fun GameplayView(
                     ) {
                         Card(
                             modifier = Modifier
-                                .widthIn(max = 380.dp)
-                                .fillMaxWidth(0.86f)
-                                .padding(16.dp)
+                                .widthIn(max = 390.dp)
+                                .fillMaxWidth(0.88f)
+                                .padding(12.dp)
                                 .testTag("brief_complete_overlay"),
-                            colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.94f)),
+                            colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.96f)),
                             border = borderStroke(2.dp, palette.accent),
                             shape = RoundedCornerShape(24.dp)
                         ) {
                             Column(
                                 modifier = Modifier
-                                    .padding(24.dp)
+                                    .padding(22.dp)
                                     .fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = null,
                                     tint = palette.accent,
-                                    modifier = Modifier.size(52.dp)
+                                    modifier = Modifier.size(48.dp)
                                 )
 
                                 Text(
                                     text = Localization.getString("level_complete_brief", lang),
                                     color = palette.accent,
-                                    fontSize = 22.sp,
+                                    fontSize = 21.sp,
                                     fontWeight = FontWeight.Bold,
                                     textAlign = TextAlign.Center
                                 )
+
+                                // Stars row
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    for (s in 1..3) {
+                                        Icon(
+                                            imageVector = Icons.Default.Star,
+                                            contentDescription = null,
+                                            tint = if (s <= viewModel.starsEarned) WarmGold else Color.Gray.copy(alpha = 0.35f),
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1594,14 +1860,14 @@ fun GameplayView(
                                         Text(
                                             text = Localization.getString("time_taken", lang),
                                             color = palette.text.copy(alpha = 0.65f),
-                                            fontSize = 12.sp
+                                            fontSize = 11.sp
                                         )
                                         val finalSec = (viewModel.completionTimeMs / 1000f)
                                         val displaySecStr = Localization.formatNumbers(String.format("%.1f", finalSec), lang)
                                         Text(
                                             text = "${displaySecStr}s",
                                             color = palette.text,
-                                            fontSize = 18.sp,
+                                            fontSize = 16.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
@@ -1610,32 +1876,99 @@ fun GameplayView(
                                         Text(
                                             text = Localization.getString("score", lang),
                                             color = palette.text.copy(alpha = 0.65f),
-                                            fontSize = 12.sp
+                                            fontSize = 11.sp
                                         )
-                                        val scoreStr = Localization.formatNumbers(viewModel.currentScore.toString(), lang)
                                         Text(
-                                            text = scoreStr,
+                                            text = Localization.formatNumbers(viewModel.currentScore.toString(), lang),
                                             color = palette.text,
-                                            fontSize = 18.sp,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = Localization.getString("efficiency", lang, viewModel.pathEfficiencyPercent),
+                                            color = Color(0xFF38BDF8),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = Localization.formatNumbers("${viewModel.stepsTaken}/${viewModel.optimalStepsCount}", lang),
+                                            color = palette.text,
+                                            fontSize = 15.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
 
                                 viewModel.autoTransitionCountdown?.let { secondsLeft ->
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    val countdownStr = Localization.getString("next_maze_in", lang, secondsLeft)
                                     Text(
-                                        text = countdownStr,
-                                        color = palette.text.copy(alpha = 0.85f),
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
+                                        text = Localization.getString("next_maze_in", lang, secondsLeft),
+                                        color = palette.text.copy(alpha = 0.8f),
+                                        fontSize = 13.sp,
                                         textAlign = TextAlign.Center
                                     )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.openPathReplay() },
+                                        border = borderStroke(1.dp, Color(0xFF38BDF8)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("view_path_button"),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text(
+                                            text = Localization.getString("view_path", lang),
+                                            color = Color(0xFF38BDF8),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { viewModel.skipToNextLevelNow() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("next_now_button"),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text(
+                                            text = Localization.getString("next_now", lang),
+                                            color = if (viewModel.isDarkTheme) Color.Black else Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                }
+
+                // Path Replay Comparison Dialog
+                if (viewModel.showPathReplayDialog) {
+                    PathReplayDialog(
+                        viewModel = viewModel,
+                        palette = palette,
+                        onContinue = { viewModel.closePathReplayAndContinue() }
+                    )
+                }
+
+                // Out of Moves Dialog (Limited Moves mode)
+                if (viewModel.isOutOfMoves) {
+                    OutOfMovesDialog(viewModel = viewModel, palette = palette)
                 }
             }
 
@@ -1778,17 +2111,7 @@ fun PauseMenuView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTi
 
                 // Restart Button
                 OutlinedButton(
-                    onClick = {
-                        viewModel.isPaused = false
-                        if (viewModel.isSpecialStageActive) {
-                            val activeStage = viewModel.specialStagesList.find { it.id == viewModel.activeSpecialStageId }
-                            if (activeStage != null) {
-                                viewModel.startSpecialStage(activeStage)
-                            }
-                        } else {
-                            viewModel.startLevel(viewModel.currentLevel)
-                        }
-                    },
+                    onClick = { viewModel.restartCurrentStage() },
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.text),
                     border = borderStroke(1.dp, palette.text.copy(alpha = 0.5f)),
                     modifier = Modifier
@@ -1835,9 +2158,19 @@ fun PauseMenuView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTi
 fun SpecialSectionView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTierPalette) {
     val lang = viewModel.currentLanguage
     val list = viewModel.specialStagesList
+    val clipboard = LocalClipboardManager.current
+    var showImportDialog by remember { mutableStateOf(false) }
 
     BackHandler {
         viewModel.currentScreen = GameScreen.WELCOME
+    }
+
+    if (showImportDialog) {
+        SeedImportDialog(
+            viewModel = viewModel,
+            palette = palette,
+            onDismiss = { showImportDialog = false }
+        )
     }
 
     Box(
@@ -1850,203 +2183,272 @@ fun SpecialSectionView(viewModel: MazeViewModel, palette: com.example.ui.theme.M
                 .fillMaxSize()
                 .padding(16.dp)
         ) {
-        // Header bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = { viewModel.currentScreen = GameScreen.WELCOME },
-                modifier = Modifier.testTag("special_back_button")
+            // Header bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = palette.wallColor
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = Localization.getString("special_title", lang),
-                color = palette.wallColor,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        // Description Card
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp)
-                .testTag("special_info_card"),
-            colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.5f)),
-            border = borderStroke(1.dp, palette.wallColor.copy(alpha = 0.25f)),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = { viewModel.currentScreen = GameScreen.WELCOME },
+                    modifier = Modifier.testTag("special_back_button")
+                ) {
                     Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = Localization.getString("special_title", lang),
-                        color = palette.wallColor,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = palette.wallColor
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = Localization.getString("special_desc", lang),
-                    color = palette.text.copy(alpha = 0.8f),
-                    fontSize = 13.sp
+                    text = Localization.getString("special_title", lang),
+                    color = palette.wallColor,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
-        }
 
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Create random stage button
-        Button(
-            onClick = { viewModel.generateAndSaveRandomSpecialStage(lang, playImmediately = true) },
-            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .testTag("generate_special_stage_button"),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Icon(Icons.Default.Add, contentDescription = null, tint = if (viewModel.isDarkTheme) Color.Black else Color.White)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = Localization.getString("generate_random_maze", lang),
-                color = if (viewModel.isDarkTheme) Color.Black else Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp
-            )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Saved stages list title
-        Text(
-            text = Localization.getString("special_section", lang),
-            color = palette.wallColor,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(vertical = 4.dp)
-        )
-
-        // List
-        if (list.isEmpty()) {
-            Box(
+            // Difficulty Preset Chips
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = Localization.getString("no_special_mazes", lang),
-                    color = palette.text.copy(alpha = 0.5f),
-                    fontSize = 14.sp,
-                    textAlign = TextAlign.Center
-                )
-            }
-        } else {
-            androidx.compose.foundation.lazy.LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)
-            ) {
-                items(list) { stage ->
-                    Card(
+                SpecialDifficulty.values().forEach { diff ->
+                    val selected = viewModel.selectedSpecialDifficulty == diff
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("special_stage_card_${stage.id}"),
-                        colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.4f)),
-                        border = borderStroke(1.dp, palette.wallColor.copy(alpha = 0.15f)),
-                        shape = RoundedCornerShape(12.dp)
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) palette.accent else palette.cardBg.copy(alpha = 0.55f))
+                            .border(
+                                1.dp,
+                                if (selected) palette.accent else palette.wallColor.copy(alpha = 0.25f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable { viewModel.selectedSpecialDifficulty = diff }
+                            .padding(vertical = 10.dp, horizontal = 4.dp)
+                            .testTag("special_diff_${diff.dbValue}"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .padding(12.dp)
-                                .fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = stage.name,
-                                    color = palette.text,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = Localization.formatNumbers("${stage.gridSize} × ${stage.gridSize} • #${abs(stage.seed % 1000000)}", lang),
-                                    color = palette.text.copy(alpha = 0.6f),
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                        Text(
+                            text = Localization.getString(diff.labelKey, lang),
+                            color = if (selected) (if (viewModel.isDarkTheme) Color.Black else Color.White) else palette.text,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
 
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Create random stage + Import Seed code actions
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { viewModel.generateAndSaveRandomSpecialStage(lang, playImmediately = true) },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .height(52.dp)
+                        .testTag("generate_special_stage_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = if (viewModel.isDarkTheme) Color.Black else Color.White)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = Localization.getString("generate_random_maze", lang),
+                        color = if (viewModel.isDarkTheme) Color.Black else Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { showImportDialog = true },
+                    border = borderStroke(1.2.dp, palette.wallColor.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .testTag("import_seed_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.QrCode, contentDescription = null, tint = palette.wallColor, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = Localization.getString("import_seed", lang),
+                        color = palette.wallColor,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = Localization.getString("special_section", lang),
+                color = palette.wallColor,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+
+            if (list.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = Localization.getString("no_special_mazes", lang),
+                        color = palette.text.copy(alpha = 0.5f),
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    items(list) { stage ->
+                        val shareCode = MazeMechanics.encodeShareCode(stage.gridSize, stage.seed)
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("special_stage_card_${stage.id}"),
+                            colors = CardDefaults.cardColors(containerColor = palette.cardBg.copy(alpha = 0.48f)),
+                            border = borderStroke(1.dp, palette.wallColor.copy(alpha = 0.18f)),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // Play stage button
-                                IconButton(
-                                    onClick = { viewModel.startSpecialStage(stage) },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .background(palette.accent.copy(alpha = 0.15f), CircleShape)
-                                        .testTag("play_special_${stage.id}")
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PlayArrow,
-                                        contentDescription = "Play",
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(22.dp)
+                                    Text(
+                                        text = stage.name,
+                                        color = palette.text,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                    Text(
+                                        text = Localization.formatNumbers("${stage.gridSize}×${stage.gridSize} • $shareCode", lang),
+                                        color = palette.text.copy(alpha = 0.6f),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    // Best stars & time record badge
+                                    if (stage.stars > 0 || stage.bestTimeMs > 0L) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                for (s in 1..3) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Star,
+                                                        contentDescription = null,
+                                                        tint = if (s <= stage.stars) WarmGold else Color.Gray.copy(alpha = 0.3f),
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (stage.bestTimeMs > 0L) {
+                                                val secStr = Localization.formatNumbers(String.format("%.1fs", stage.bestTimeMs / 1000f), lang)
+                                                Text(
+                                                    text = Localization.getString("best_short", lang, secStr),
+                                                    color = palette.accent,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
 
-                                // Delete stage button
-                                IconButton(
-                                    onClick = { viewModel.deleteSpecialStage(stage.id) },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .background(Color.Red.copy(alpha = 0.1f), CircleShape)
-                                        .testTag("delete_special_${stage.id}")
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = "Delete",
-                                        tint = Color.Red,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    IconButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(shareCode))
+                                            viewModel.showFeedbackBanner(Localization.getString("seed_copied", lang, shareCode))
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("copy_seed_${stage.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ContentCopy,
+                                            contentDescription = Localization.getString("copy_seed", lang),
+                                            tint = palette.wallColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = { viewModel.startSpecialStage(stage) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .background(palette.accent.copy(alpha = 0.15f), CircleShape)
+                                            .testTag("play_special_${stage.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = "Play",
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = { viewModel.deleteSpecialStage(stage.id) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .background(Color.Red.copy(alpha = 0.1f), CircleShape)
+                                            .testTag("delete_special_${stage.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Delete",
+                                            tint = Color.Red,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
         }
     }
 }

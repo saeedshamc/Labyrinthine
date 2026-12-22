@@ -6,10 +6,13 @@ import android.os.Vibrator
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.AchievementRecord
+import com.example.data.DailyChallenge
 import com.example.data.LevelProgress
 import com.example.data.LevelRun
 import com.example.data.MazeCell
@@ -18,15 +21,17 @@ import com.example.data.ProgressRepository
 import com.example.data.SpecialStage
 import com.example.util.DifficultyCurve
 import com.example.util.Localization
+import com.example.util.MazeMechanics
+import com.example.util.MazeMechanicsConfig
 import com.example.util.SoundManager
-import androidx.compose.ui.graphics.Color
+import com.example.util.SpecialDifficulty
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.random.Random
 
 /**
@@ -38,6 +43,15 @@ enum class GameScreen {
     GAME_PLAY,
     SETTINGS,
     SPECIAL_SECTION
+}
+
+/**
+ * Game mode selector on the Welcome screen.
+ */
+enum class GameMode {
+    STANDARD,
+    TIME_TRIAL,
+    LIMITED_MOVES
 }
 
 /**
@@ -107,38 +121,152 @@ class MazeViewModel(
     private val repository: ProgressRepository
 ) : AndroidViewModel(application) {
 
-    // Dynamic localisation & theme settings states
-    var currentLanguage by mutableStateOf(Localization.Language.EN)
-    var isDarkTheme by mutableStateOf(true) // default: dark theme
-    
+    // Dynamic localisation & theme settings states (persisted safely in Room app_preferences)
+    private var _currentLanguage by mutableStateOf(Localization.Language.EN)
+    var currentLanguage: Localization.Language
+        get() = _currentLanguage
+        set(value) {
+            _currentLanguage = value
+            savePref("language", value.name)
+        }
+
+    private var _isDarkTheme by mutableStateOf(true)
+    var isDarkTheme: Boolean
+        get() = _isDarkTheme
+        set(value) {
+            _isDarkTheme = value
+            savePref("dark_theme", value.toString())
+        }
+
     private var _soundEnabled by mutableStateOf(true)
     var soundEnabled: Boolean
         get() = _soundEnabled
         set(value) {
             _soundEnabled = value
             SoundManager.isSoundEnabled = value
+            savePref("sound_enabled", value.toString())
         }
 
-    var hapticEnabled by mutableStateOf(true)
-    var controlScheme by mutableStateOf(ControlScheme.JOYSTICK)
-    var minimapEnabled by mutableStateOf(true)
-    var isTimeTrialMode by mutableStateOf(false)
+    private var _musicEnabled by mutableStateOf(true)
+    var musicEnabled: Boolean
+        get() = _musicEnabled
+        set(value) {
+            _musicEnabled = value
+            SoundManager.isMusicEnabled = value
+            SoundManager.syncAmbientMusic()
+            savePref("music_enabled", value.toString())
+        }
 
-    // Ball Appearance & Trail customisation
-    var selectedBallStyle by mutableStateOf(BallStyle.CLASSIC)
-    var selectedTrailColor by mutableStateOf(TrailColorStyle.MATCH_THEME)
+    private var _hapticEnabled by mutableStateOf(true)
+    var hapticEnabled: Boolean
+        get() = _hapticEnabled
+        set(value) {
+            _hapticEnabled = value
+            savePref("haptic_enabled", value.toString())
+        }
 
-    // Pause state
+    private var _controlScheme by mutableStateOf(ControlScheme.JOYSTICK)
+    var controlScheme: ControlScheme
+        get() = _controlScheme
+        set(value) {
+            _controlScheme = value
+            savePref("control_scheme", value.name)
+        }
+
+    private var _minimapEnabled by mutableStateOf(true)
+    var minimapEnabled: Boolean
+        get() = _minimapEnabled
+        set(value) {
+            _minimapEnabled = value
+            savePref("minimap_enabled", value.toString())
+        }
+
+    private var _gameMode by mutableStateOf(GameMode.STANDARD)
+    var gameMode: GameMode
+        get() = _gameMode
+        set(value) {
+            _gameMode = value
+            savePref("game_mode", value.name)
+        }
+
+    val isTimeTrialMode: Boolean
+        get() = _gameMode == GameMode.TIME_TRIAL
+
+    val isLimitedMovesMode: Boolean
+        get() = _gameMode == GameMode.LIMITED_MOVES
+
+    private var _selectedBallStyle by mutableStateOf(BallStyle.CLASSIC)
+    var selectedBallStyle: BallStyle
+        get() = _selectedBallStyle
+        set(value) {
+            _selectedBallStyle = value
+            savePref("ball_style", value.name)
+        }
+
+    private var _selectedTrailColor by mutableStateOf(TrailColorStyle.MATCH_THEME)
+    var selectedTrailColor: TrailColorStyle
+        get() = _selectedTrailColor
+        set(value) {
+            _selectedTrailColor = value
+            savePref("trail_style", value.name)
+        }
+
+    // Pause & overlays state
     var isPaused by mutableStateOf(false)
-
-    // Auto-transition timer countdown state (in seconds)
+    var showAchievementsDialog by mutableStateOf(false)
+    var showPathReplayDialog by mutableStateOf(false)
     var autoTransitionCountdown by mutableStateOf<Int?>(null)
+    var isOutOfMoves by mutableStateOf(false)
 
-    // Special custom random stage states
+    // Toast / inline feedback banner (keys locked, portal warped, achievement unlocked, etc.)
+    var feedbackBannerText by mutableStateOf<String?>(null)
+    private var feedbackBannerJob: Job? = null
+
+    // Special & Daily challenge stage states
     var isSpecialStageActive by mutableStateOf(false)
+    var isDailyChallengeActive by mutableStateOf(false)
+    var activeDailyDateKey by mutableStateOf("")
     var activeSpecialStageId by mutableStateOf<Long?>(null)
     var activeSpecialStageName by mutableStateOf("")
+    var selectedSpecialDifficulty by mutableStateOf(SpecialDifficulty.RANDOM)
     var specialStagesList by mutableStateOf<List<SpecialStage>>(emptyList())
+    var dailyChallengesList by mutableStateOf<List<DailyChallenge>>(emptyList())
+    var achievementsList by mutableStateOf<List<AchievementRecord>>(emptyList())
+    private var currentActiveSeed by mutableStateOf(0L)
+
+    // Level 10+ Advanced Mechanics state
+    var activeMechanics by mutableStateOf(MazeMechanicsConfig())
+    var collectedKeys by mutableStateOf<Set<Pair<Int, Int>>>(emptySet())
+    var hintsRemaining by mutableStateOf(2)
+    var hintsUsedInRun by mutableStateOf(0)
+    var activeHintPath by mutableStateOf<List<Pair<Int, Int>>>(emptyList())
+    var optimalPath by mutableStateOf<List<Pair<Int, Int>>>(emptyList())
+    var playerWalkedPath by mutableStateOf<List<Pair<Int, Int>>>(emptyList())
+    var moveLimitBudget by mutableStateOf(0)
+    var usedPortalInRun by mutableStateOf(false)
+    private var justTeleported by mutableStateOf(false)
+    private var hintJob: Job? = null
+
+    val isExitUnlocked: Boolean
+        get() = collectedKeys.size >= activeMechanics.keyLocations.size
+
+    val remainingMoves: Int
+        get() = maxOf(0, moveLimitBudget - stepsTaken)
+
+    val optimalStepsCount: Int
+        get() = maxOf(1, optimalPath.size - 1)
+
+    val pathEfficiencyPercent: Int
+        get() = if (stepsTaken <= 0) 100 else ((optimalStepsCount.toFloat() / stepsTaken.toFloat()) * 100f).toInt().coerceIn(1, 100)
+
+    val unlockedAchievementIds: Set<String>
+        get() = achievementsList.filter { it.unlocked }.map { it.id }.toSet()
+
+    val isTodayDailyCompleted: Boolean
+        get() {
+            val today = MazeMechanics.getTodayDateKey()
+            return dailyChallengesList.any { it.dateKey == today && it.completed }
+        }
 
     // Helper to calculate maximum level unlocked
     val maxUnlockedLevel: Int
@@ -146,14 +274,22 @@ class MazeViewModel(
             .filter { it.isUnlocked }
             .maxOfOrNull { it.level } ?: 1
 
-    // Proximity to exit calculator
+    // Proximity to exit (or nearest uncollected key!)
     val proximityFraction: Float
         get() {
-            val grid = mazeGrid ?: return 0f
-            val startDist = Math.abs(0 - exitX) + Math.abs(0 - exitY)
+            if (mazeGrid == null) return 0f
+            val uncollected = activeMechanics.keyLocations.filter { it !in collectedKeys }
+            val totalKeys = activeMechanics.keyLocations.size
+            if (totalKeys > 0 && uncollected.isNotEmpty()) {
+                val keysProgress = collectedKeys.size.toFloat() / (totalKeys + 1).toFloat()
+                return keysProgress.coerceIn(0f, 0.85f)
+            }
+            val startDist = abs(0 - exitX) + abs(0 - exitY)
             if (startDist == 0) return 1f
-            val currentDist = Math.abs(playerX - exitX) + Math.abs(playerY - exitY)
-            return (1f - currentDist.toFloat() / startDist.toFloat()).coerceIn(0f, 1f)
+            val currentDist = abs(playerX - exitX) + abs(playerY - exitY)
+            val base = if (totalKeys > 0) 0.7f else 0f
+            val ratio = (1f - currentDist.toFloat() / startDist.toFloat()).coerceIn(0f, 1f)
+            return (base + ratio * (1f - base)).coerceIn(0f, 1f)
         }
 
     // Current navigation state
@@ -168,50 +304,37 @@ class MazeViewModel(
             initialValue = emptyList()
         )
 
-    /**
-     * Generates a fully dynamic, real-time leaderboard list of competitors
-     * relative to the user's active timer or personal best record.
-     */
     fun getLeaderboardEntries(activeTimeMs: Long): List<LeaderboardEntry> {
-        val (threeStarSec, twoStarSec) = DifficultyCurve.getStarThresholds(currentLevel)
+        val (threeStarSec, _) = DifficultyCurve.getStarThresholds(currentLevel)
         val baseSec = threeStarSec.toDouble()
 
-        // 4 preset global competitors with times proportional to the star thresholds
-        val comp1Time = (baseSec * 0.70 * 1000).toLong() // Top Master
-        val comp2Time = (baseSec * 0.90 * 1000).toLong() // Pro Speedrunner
-        val comp3Time = (baseSec * 1.15 * 1000).toLong() // Regular Gamer
-        val comp4Time = (baseSec * 1.40 * 1000).toLong() // Beginner/Ghost
+        val comp1Time = (baseSec * 0.70 * 1000).toLong()
+        val comp2Time = (baseSec * 0.90 * 1000).toLong()
+        val comp3Time = (baseSec * 1.15 * 1000).toLong()
+        val comp4Time = (baseSec * 1.40 * 1000).toLong()
 
         val rawList = mutableListOf<RawEntry>()
-        
-        // Add database runs if present
         if (topRunsForCurrentLevel.isNotEmpty()) {
             topRunsForCurrentLevel.forEach { run ->
                 rawList.add(RawEntry("You", run.timeMs, isUser = true, isPB = false))
             }
         } else {
-            // Backwards compatibility/fallback: include single personal best from LevelProgress
             val pbTimeMs = levelProgressList.value.find { it.level == currentLevel }?.bestTimeMs ?: 0L
             if (pbTimeMs > 0L) {
                 rawList.add(RawEntry("You", pbTimeMs, isUser = true, isPB = true))
             }
         }
 
-        // Add default virtual competitors
         rawList.add(RawEntry("LabyrinthLegend", comp1Time, isUser = false, isPB = false))
         rawList.add(RawEntry("CyberGlider", comp2Time, isUser = false, isPB = false))
         rawList.add(RawEntry("NeonRacer", comp3Time, isUser = false, isPB = false))
         rawList.add(RawEntry("ShadowRunner", comp4Time, isUser = false, isPB = false))
 
-        // Add current active run position if active and running
         if (activeTimeMs > 0L) {
             rawList.add(RawEntry("You (Current)", activeTimeMs, isUser = true, isPB = false))
         }
 
-        // Sort ascending by time
         val sortedList = rawList.sortedBy { it.timeMs }
-
-        // Take top 5 and assign ranks
         val minUserTime = if (topRunsForCurrentLevel.isNotEmpty()) {
             topRunsForCurrentLevel.minOf { it.timeMs }
         } else {
@@ -222,9 +345,7 @@ class MazeViewModel(
         var rank = 1
         for (entry in sortedList) {
             if (rank > 5) break
-            
             val isPb = entry.isPB || (entry.isUser && entry.name != "You (Current)" && entry.timeMs <= minUserTime)
-            
             finalEntries.add(
                 LeaderboardEntry(
                     rank = rank,
@@ -246,13 +367,11 @@ class MazeViewModel(
     var playerY by mutableStateOf(0)
     var exitX by mutableStateOf(0)
     var exitY by mutableStateOf(0)
-
-    // Trail breadcrumbs: list of visited cell coordinates to render background glows
     var playerTrail by mutableStateOf<List<Pair<Int, Int>>>(emptyList())
 
     // Game stats
     var isTimerRunning by mutableStateOf(false)
-    var gameTimeTicks by mutableStateOf(0L) // in tenths of a second (100ms units)
+    var gameTimeTicks by mutableStateOf(0L)
     var levelCompleted by mutableStateOf(false)
     var starsEarned by mutableStateOf(0)
     var completionTimeMs by mutableStateOf(0L)
@@ -261,14 +380,13 @@ class MazeViewModel(
     var topRunsForCurrentLevel by mutableStateOf<List<LevelRun>>(emptyList())
     var mazeSessionId by mutableStateOf(0L)
     var showFullCompleteDialog by mutableStateOf(false)
-
-    // Particle explosions on level completion
     var activeParticles by mutableStateOf<List<Particle>>(emptyList())
 
-    // Coroutine Job for the running game timer and particles
     private var timerJob: Job? = null
     private var particlesJob: Job? = null
     private var topRunsJob: Job? = null
+    private var transitionJob: Job? = null
+    private var startLevelJob: Job? = null
 
     fun observeTopRuns(level: Int) {
         topRunsJob?.cancel()
@@ -282,21 +400,76 @@ class MazeViewModel(
     init {
         viewModelScope.launch {
             repository.initializeProgress()
+            loadPersistedPreferences()
         }
         viewModelScope.launch {
             repository.allSpecialStages.collect {
                 specialStagesList = it
             }
         }
+        viewModelScope.launch {
+            repository.allDailyChallenges.collect {
+                dailyChallengesList = it
+            }
+        }
+        viewModelScope.launch {
+            repository.allAchievements.collect {
+                achievementsList = it
+            }
+        }
     }
 
-    private var transitionJob: Job? = null
-    private var startLevelJob: Job? = null
+    private suspend fun loadPersistedPreferences() {
+        val prefs = repository.getPreferencesMap()
+        prefs["language"]?.let { name ->
+            runCatching { Localization.Language.valueOf(name) }.getOrNull()?.let { _currentLanguage = it }
+        }
+        prefs["dark_theme"]?.toBooleanStrictOrNull()?.let { _isDarkTheme = it }
+        prefs["sound_enabled"]?.toBooleanStrictOrNull()?.let {
+            _soundEnabled = it
+            SoundManager.isSoundEnabled = it
+        }
+        prefs["music_enabled"]?.toBooleanStrictOrNull()?.let {
+            _musicEnabled = it
+            SoundManager.isMusicEnabled = it
+            SoundManager.syncAmbientMusic()
+        }
+        prefs["haptic_enabled"]?.toBooleanStrictOrNull()?.let { _hapticEnabled = it }
+        prefs["control_scheme"]?.let { name ->
+            runCatching { ControlScheme.valueOf(name) }.getOrNull()?.let { _controlScheme = it }
+        }
+        prefs["minimap_enabled"]?.toBooleanStrictOrNull()?.let { _minimapEnabled = it }
+        prefs["game_mode"]?.let { name ->
+            runCatching { GameMode.valueOf(name) }.getOrNull()?.let { _gameMode = it }
+        }
+        prefs["ball_style"]?.let { name ->
+            runCatching { BallStyle.valueOf(name) }.getOrNull()?.let { _selectedBallStyle = it }
+        }
+        prefs["trail_style"]?.let { name ->
+            runCatching { TrailColorStyle.valueOf(name) }.getOrNull()?.let { _selectedTrailColor = it }
+        }
+        prefs["last_level"]?.toIntOrNull()?.let { lvl ->
+            if (lvl >= 1) currentLevel = lvl
+        }
+    }
 
-    /**
-     * Computes effective visual tier for standard or special levels.
-     */
+    private fun savePref(key: String, value: String) {
+        viewModelScope.launch {
+            repository.setPreference(key, value)
+        }
+    }
+
+    fun showFeedbackBanner(message: String, durationMs: Long = 2200L) {
+        feedbackBannerJob?.cancel()
+        feedbackBannerText = message
+        feedbackBannerJob = viewModelScope.launch {
+            delay(durationMs)
+            feedbackBannerText = null
+        }
+    }
+
     fun getActiveTier(): Int {
+        if (isDailyChallengeActive) return 3
         if (!isSpecialStageActive) return DifficultyCurve.getTier(currentLevel)
         val size = mazeGrid?.size ?: 11
         return when {
@@ -307,20 +480,103 @@ class MazeViewModel(
         }
     }
 
-    /**
-     * Computes star thresholds for standard or special levels.
-     */
     fun getActiveStarThresholds(): Pair<Int, Int> {
-        if (!isSpecialStageActive) return DifficultyCurve.getStarThresholds(currentLevel)
+        if (!isSpecialStageActive && !isDailyChallengeActive) {
+            return DifficultyCurve.getStarThresholds(currentLevel)
+        }
         val size = mazeGrid?.size ?: 15
         val cellsCount = size * size
-        val threeStarSeconds = minOf(15 + cellsCount / 4, 300)
-        val twoStarSeconds = threeStarSeconds * 2
-        return Pair(threeStarSeconds, twoStarSeconds)
+        val extraKeysTime = activeMechanics.keyLocations.size * 10
+        val threeStarSeconds = minOf(15 + cellsCount / 4 + extraKeysTime, 300)
+        return Pair(threeStarSeconds, threeStarSeconds * 2)
+    }
+
+    private fun placeExitOnOuterBorder(
+        grid: Array<Array<MazeCell>>,
+        size: Int,
+        seed: Long
+    ) {
+        val random = java.util.Random(seed)
+        val edgeChoices = if (size >= 11) 4 else 2
+        when (random.nextInt(edgeChoices)) {
+            0 -> {
+                exitX = size / 2 + random.nextInt(size - size / 2)
+                exitY = size - 1
+                grid[exitX][exitY].bottomWall = false
+            }
+            1 -> {
+                exitX = size - 1
+                exitY = size / 2 + random.nextInt(size - size / 2)
+                grid[exitX][exitY].rightWall = false
+            }
+            2 -> {
+                exitX = size / 2 + random.nextInt(size - size / 2)
+                exitY = 0
+                grid[exitX][exitY].topWall = false
+            }
+            else -> {
+                exitX = 0
+                exitY = size / 2 + random.nextInt(size - size / 2)
+                grid[exitX][exitY].leftWall = false
+            }
+        }
+    }
+
+    private fun setupSessionState(
+        grid: Array<Array<MazeCell>>,
+        level: Int,
+        seed: Long,
+        isDaily: Boolean,
+        isSpecial: Boolean
+    ) {
+        currentActiveSeed = seed
+        mazeGrid = grid
+        playerX = 0
+        playerY = 0
+        playerTrail = listOf(0 to 0)
+        playerWalkedPath = listOf(0 to 0)
+        justTeleported = false
+        usedPortalInRun = false
+        collectedKeys = emptySet()
+        hintsUsedInRun = 0
+        activeHintPath = emptyList()
+        hintJob?.cancel()
+
+        val mechanics = MazeMechanics.generateMechanics(
+            grid = grid,
+            exitX = exitX,
+            exitY = exitY,
+            level = level,
+            seed = seed,
+            isDaily = isDaily,
+            isSpecial = isSpecial
+        )
+        activeMechanics = mechanics
+        hintsRemaining = mechanics.maxHints
+
+        val optPath = MazeMechanics.computeFullOptimalPath(
+            grid = grid,
+            start = 0 to 0,
+            exit = exitX to exitY,
+            remainingKeys = mechanics.keyLocations,
+            portals = mechanics.portalPairs
+        )
+        optimalPath = optPath
+        moveLimitBudget = MazeMechanics.calculateMoveBudget(optPath.size)
+
+        levelCompleted = false
+        isOutOfMoves = false
+        showPathReplayDialog = false
+        starsEarned = 0
+        gameTimeTicks = 0L
+        stepsTaken = 0
+        currentScore = 0
+        activeParticles = emptyList()
+        mazeSessionId++
     }
 
     /**
-     * Prepares and starts a specific level.
+     * Prepares and starts a specific standard level.
      */
     fun startLevel(level: Int) {
         transitionJob?.cancel()
@@ -329,60 +585,22 @@ class MazeViewModel(
         showFullCompleteDialog = false
         isPaused = false
         isSpecialStageActive = false
+        isDailyChallengeActive = false
         startLevelJob = viewModelScope.launch {
             isTransitioning = true
-            delay(280) // Allow overlay fade-in transition to cover the screen
+            delay(250)
             currentLevel = level
+            savePref("last_level", level.toString())
             observeTopRuns(level)
             val size = DifficultyCurve.getGridSize(level)
-            
-            // Generate procedural maze
-            val generatedGrid = MazeGenerator.generate(size, size, seed = level.toLong() * 9997L)
-            mazeGrid = generatedGrid
-            
-            // Initialize player position (entrance: top-left corner)
-            playerX = 0
-            playerY = 0
-            
-            // Exit is placed randomly and deterministically on one of the outer borders, far from (0,0)
-            val random = java.util.Random(level.toLong() * 12345L)
-            val edgeChoices = if (size >= 11) 4 else 2
-            val edge = random.nextInt(edgeChoices)
-            when (edge) {
-                0 -> { // Bottom edge
-                    exitX = size / 2 + random.nextInt(size - size / 2)
-                    exitY = size - 1
-                    generatedGrid[exitX][exitY].bottomWall = false
-                }
-                1 -> { // Right edge
-                    exitX = size - 1
-                    exitY = size / 2 + random.nextInt(size - size / 2)
-                    generatedGrid[exitX][exitY].rightWall = false
-                }
-                2 -> { // Top edge
-                    exitX = size / 2 + random.nextInt(size - size / 2)
-                    exitY = 0
-                    generatedGrid[exitX][exitY].topWall = false
-                }
-                else -> { // Left edge
-                    exitX = 0
-                    exitY = size / 2 + random.nextInt(size - size / 2)
-                    generatedGrid[exitX][exitY].leftWall = false
-                }
-            }
-            
-            playerTrail = listOf(Pair(0, 0))
-            levelCompleted = false
-            starsEarned = 0
-            gameTimeTicks = 0L
-            stepsTaken = 0
-            currentScore = 0
-            activeParticles = emptyList()
-            mazeSessionId++
-            currentScreen = GameScreen.GAME_PLAY
+            val seed = level.toLong() * 9997L
+            val generatedGrid = MazeGenerator.generate(size, size, seed = seed)
+            placeExitOnOuterBorder(generatedGrid, size, level.toLong() * 12345L)
+            setupSessionState(generatedGrid, level, seed, isDaily = false, isSpecial = false)
 
+            currentScreen = GameScreen.GAME_PLAY
             startTimer()
-            delay(120) // briefly hold visual fully dark for a clean visual separation
+            delay(110)
             isTransitioning = false
         }
     }
@@ -397,113 +615,169 @@ class MazeViewModel(
         showFullCompleteDialog = false
         isPaused = false
         isSpecialStageActive = true
+        isDailyChallengeActive = false
         activeSpecialStageId = stage.id
         activeSpecialStageName = stage.name
-        
+
         startLevelJob = viewModelScope.launch {
             isTransitioning = true
-            delay(280)
-            currentLevel = -1 // custom virtual level
-            
+            delay(250)
+            currentLevel = -1
             val size = stage.gridSize
-            // Generate procedural maze using SpecialStage seed
             val generatedGrid = MazeGenerator.generate(size, size, seed = stage.seed)
-            mazeGrid = generatedGrid
-            
-            // Start at top-left
-            playerX = 0
-            playerY = 0
-            
-            // Exit placed randomly on outer borders
-            val random = java.util.Random(stage.seed)
-            val edgeChoices = if (size >= 11) 4 else 2
-            val edge = random.nextInt(edgeChoices)
-            when (edge) {
-                0 -> { // Bottom edge
-                    exitX = size / 2 + random.nextInt(size - size / 2)
-                    exitY = size - 1
-                    generatedGrid[exitX][exitY].bottomWall = false
-                }
-                1 -> { // Right edge
-                    exitX = size - 1
-                    exitY = size / 2 + random.nextInt(size - size / 2)
-                    generatedGrid[exitX][exitY].rightWall = false
-                }
-                2 -> { // Top edge
-                    exitX = size / 2 + random.nextInt(size - size / 2)
-                    exitY = 0
-                    generatedGrid[exitX][exitY].topWall = false
-                }
-                else -> { // Left edge
-                    exitX = 0
-                    exitY = size / 2 + random.nextInt(size - size / 2)
-                    generatedGrid[exitX][exitY].leftWall = false
-                }
-            }
-            
-            playerTrail = listOf(Pair(0, 0))
-            levelCompleted = false
-            starsEarned = 0
-            gameTimeTicks = 0L
-            stepsTaken = 0
-            currentScore = 0
-            activeParticles = emptyList()
-            mazeSessionId++
-            currentScreen = GameScreen.GAME_PLAY
+            placeExitOnOuterBorder(generatedGrid, size, stage.seed)
+            setupSessionState(generatedGrid, -1, stage.seed, isDaily = false, isSpecial = true)
 
+            currentScreen = GameScreen.GAME_PLAY
             startTimer()
-            delay(120)
+            delay(110)
             isTransitioning = false
         }
     }
 
     /**
-     * Smoothly returns from gameplay to Level Select or Special Section.
+     * Starts today's deterministic Daily Challenge maze (with Fog, Keys, and Portals!).
      */
-    fun exitGameplayToMenu() {
+    fun startDailyChallenge() {
         transitionJob?.cancel()
         startLevelJob?.cancel()
-        stopTimer()
         autoTransitionCountdown = null
         showFullCompleteDialog = false
-        levelCompleted = false
         isPaused = false
-        isTransitioning = false
-        if (isSpecialStageActive) {
-            isSpecialStageActive = false
-            currentLevel = 1
-            currentScreen = GameScreen.SPECIAL_SECTION
-        } else {
-            currentScreen = GameScreen.LEVEL_SELECT
+        isSpecialStageActive = false
+        isDailyChallengeActive = true
+
+        val (dateKey, seed, size) = MazeMechanics.getDailyChallengeSpec()
+        activeDailyDateKey = dateKey
+        activeSpecialStageName = Localization.getString("daily_challenge", currentLanguage)
+
+        startLevelJob = viewModelScope.launch {
+            isTransitioning = true
+            delay(250)
+            currentLevel = -2
+            val generatedGrid = MazeGenerator.generate(size, size, seed = seed)
+            placeExitOnOuterBorder(generatedGrid, size, seed xor 0x2F6E2B1L)
+            setupSessionState(generatedGrid, 15, seed, isDaily = true, isSpecial = false)
+
+            currentScreen = GameScreen.GAME_PLAY
+            startTimer()
+            delay(110)
+            isTransitioning = false
         }
     }
 
     /**
-     * Generates a completely random maze and saves it. Optionally starts it immediately.
+     * Restarts the currently active stage (Standard, Special, or Daily).
      */
-    fun generateAndSaveRandomSpecialStage(lang: Localization.Language, playImmediately: Boolean = false) {
+    fun restartCurrentStage() {
+        isPaused = false
+        isOutOfMoves = false
+        showPathReplayDialog = false
+        when {
+            isDailyChallengeActive -> startDailyChallenge()
+            isSpecialStageActive -> {
+                val activeStage = specialStagesList.find { it.id == activeSpecialStageId }
+                if (activeStage != null) startSpecialStage(activeStage)
+            }
+            else -> startLevel(currentLevel)
+        }
+    }
+
+    /**
+     * Triggers an animated glowing hint along the BFS shortest path to the next key or exit.
+     */
+    fun activateHint() {
+        if (levelCompleted || isPaused || isOutOfMoves) return
+        val grid = mazeGrid ?: return
+        if (hintsRemaining <= 0) return
+
+        val remainingKeys = activeMechanics.keyLocations.filter { it !in collectedKeys }
+        val path = MazeMechanics.computeFullOptimalPath(
+            grid = grid,
+            start = playerX to playerY,
+            exit = exitX to exitY,
+            remainingKeys = remainingKeys,
+            portals = activeMechanics.portalPairs
+        )
+        hintsRemaining--
+        hintsUsedInRun++
+        activeHintPath = path.take(7)
+        SoundManager.playHint()
+        triggerHapticClick()
+
+        hintJob?.cancel()
+        hintJob = viewModelScope.launch {
+            delay(2800L)
+            activeHintPath = emptyList()
+        }
+    }
+
+    /**
+     * Smoothly returns from gameplay to Level Select, Special Section, or Welcome.
+     */
+    fun exitGameplayToMenu() {
+        transitionJob?.cancel()
+        startLevelJob?.cancel()
+        hintJob?.cancel()
+        stopTimer()
+        autoTransitionCountdown = null
+        showFullCompleteDialog = false
+        showPathReplayDialog = false
+        levelCompleted = false
+        isOutOfMoves = false
+        isPaused = false
+        isTransitioning = false
+        activeHintPath = emptyList()
+        when {
+            isSpecialStageActive -> {
+                isSpecialStageActive = false
+                currentLevel = maxUnlockedLevel
+                currentScreen = GameScreen.SPECIAL_SECTION
+            }
+            isDailyChallengeActive -> {
+                isDailyChallengeActive = false
+                currentLevel = maxUnlockedLevel
+                currentScreen = GameScreen.WELCOME
+            }
+            else -> {
+                currentScreen = GameScreen.LEVEL_SELECT
+            }
+        }
+    }
+
+    /**
+     * Generates a random or difficulty-targeted special maze and saves it permanently to Room.
+     */
+    fun generateAndSaveRandomSpecialStage(
+        lang: Localization.Language,
+        playImmediately: Boolean = false,
+        difficulty: SpecialDifficulty = selectedSpecialDifficulty
+    ) {
         viewModelScope.launch {
-            val randomSeed = Random.nextLong()
-            val size = Random.nextInt(9, 21) // 9 to 20 grid size
-            
+            val randomSeed = abs(Random.nextLong())
+            val rawSize = Random.nextInt(difficulty.sizeRange.first, difficulty.sizeRange.last + 1)
+            val oddSize = if (rawSize % 2 == 0) rawSize + 1 else rawSize
+
             val adjsEn = listOf("Enchanted", "Cosmic", "Mysterious", "Forgotten", "Quantum", "Cyber", "Sacred")
             val nounsEn = listOf("Void", "Labyrinth", "Chamber", "Nexus", "Portal", "Dimension", "Haven")
             val adjsFa = listOf("افسون شده", "کیهانی", "مرموز", "فراموش شده", "کوانتومی", "سایبری", "مقدس")
             val nounsFa = listOf("خلاء", "هزارتو", "تالار", "هسته", "درگاه", "بعد", "پناهگاه")
-            
+
             val randomIdx = Random.nextInt(adjsEn.size)
             val name = if (lang == Localization.Language.FA) {
                 "${nounsFa[randomIdx]} ${adjsFa[randomIdx]}"
             } else {
                 "${adjsEn[randomIdx]} ${nounsEn[randomIdx]}"
             }
-            
+
             val newStage = SpecialStage(
                 name = name,
                 seed = randomSeed,
-                gridSize = size
+                gridSize = oddSize,
+                difficultyLabel = difficulty.dbValue
             )
             val newId = repository.insertSpecialStage(newStage)
+            checkAndUnlockAchievement("special_creator")
             if (playImmediately) {
                 startSpecialStage(newStage.copy(id = newId))
             }
@@ -511,22 +785,42 @@ class MazeViewModel(
     }
 
     /**
-     * Deletes a special stage by ID.
+     * Imports a shared Special Stage seed code (e.g., LAB-15-482913). Returns true if valid.
      */
+    fun importSpecialStageFromCode(rawCode: String, lang: Localization.Language): Boolean {
+        val parsed = MazeMechanics.decodeShareCode(rawCode) ?: return false
+        val (size, seed) = parsed
+        val diffLabel = when {
+            size <= 11 -> "easy"
+            size <= 17 -> "medium"
+            else -> "hard"
+        }
+        val title = if (lang == Localization.Language.FA) "مارپیچ کد #${seed % 10000}" else "Shared #${seed % 10000}"
+        viewModelScope.launch {
+            val stage = SpecialStage(
+                name = title,
+                seed = seed,
+                gridSize = size,
+                difficultyLabel = diffLabel
+            )
+            val id = repository.insertSpecialStage(stage)
+            checkAndUnlockAchievement("special_creator")
+            startSpecialStage(stage.copy(id = id))
+        }
+        return true
+    }
+
     fun deleteSpecialStage(id: Long) {
         viewModelScope.launch {
             repository.deleteSpecialStage(id)
         }
     }
 
-    /**
-     * Start the countdown timer.
-     */
     private fun startTimer() {
         timerJob?.cancel()
         isTimerRunning = true
         timerJob = viewModelScope.launch {
-            while (isTimerRunning && !levelCompleted) {
+            while (isTimerRunning && !levelCompleted && !isOutOfMoves) {
                 delay(100L)
                 if (!isPaused) {
                     gameTimeTicks++
@@ -535,30 +829,24 @@ class MazeViewModel(
         }
     }
 
-    /**
-     * Stops the current gameplay timer.
-     */
     private fun stopTimer() {
         isTimerRunning = false
         timerJob?.cancel()
     }
 
     /**
-     * Direct user instruction to move in one of the 4 card directions.
+     * Direct user instruction to move in one of the 4 cardinal directions.
+     * Supports Keys & Locked Exit, Teleport Portals, Fog of War, and Limited Moves.
      */
     fun movePlayer(dx: Int, dy: Int) {
-        if (levelCompleted || isPaused) return
+        if (levelCompleted || isPaused || isOutOfMoves) return
         val grid = mazeGrid ?: return
-        val size = if (isSpecialStageActive) {
-            grid.size
-        } else {
-            DifficultyCurve.getGridSize(currentLevel)
-        }
+        val size = grid.size
 
         val targetX = playerX + dx
         val targetY = playerY + dy
 
-        // Special case: check if player is physically exiting the maze boundaries from the exit cell
+        // Check exiting through outer doorway
         if (playerX == exitX && playerY == exitY) {
             val cell = grid[playerX][playerY]
             val isExiting = when {
@@ -569,14 +857,20 @@ class MazeViewModel(
                 else -> false
             }
             if (isExiting) {
+                if (!isExitUnlocked) {
+                    SoundManager.playLockedDoor()
+                    triggerHapticCollision()
+                    showFeedbackBanner(Localization.getString("exit_locked", currentLanguage))
+                    return
+                }
                 playerX = targetX
                 playerY = targetY
+                stepsTaken++
                 completeLevel()
                 return
             }
         }
 
-        // Verify boundaries
         if (targetX !in 0 until size || targetY !in 0 until size) {
             triggerHapticCollision()
             SoundManager.playCollision()
@@ -584,8 +878,6 @@ class MazeViewModel(
         }
 
         val currentCell = grid[playerX][playerY]
-
-        // Check if movement is blocked by walls
         val moveBlocked = when {
             dx == 1 && dy == 0 -> currentCell.rightWall
             dx == -1 && dy == 0 -> currentCell.leftWall
@@ -594,35 +886,146 @@ class MazeViewModel(
             else -> true
         }
 
-        if (!moveBlocked) {
-            playerX = targetX
-            playerY = targetY
-            stepsTaken++
-            
-            // Add to breadcrumb trail
-            if (Pair(playerX, playerY) !in playerTrail) {
-                playerTrail = playerTrail + Pair(playerX, playerY)
-            }
-            
-            triggerHapticClick()
-            SoundManager.playMove()
-        } else {
+        if (moveBlocked) {
             triggerHapticCollision()
             SoundManager.playCollision()
+            return
+        }
+
+        playerX = targetX
+        playerY = targetY
+        stepsTaken++
+        justTeleported = false
+
+        val pos = playerX to playerY
+        if (pos !in playerTrail) {
+            playerTrail = playerTrail + pos
+        }
+        playerWalkedPath = playerWalkedPath + pos
+
+        // Check Key pickup
+        if (pos in activeMechanics.keyLocations && pos !in collectedKeys) {
+            collectedKeys = collectedKeys + pos
+            SoundManager.playKeyPickup()
+            triggerHapticCompletion()
+            activeHintPath = emptyList()
+            showFeedbackBanner(
+                Localization.getString(
+                    "keys_progress",
+                    currentLanguage,
+                    collectedKeys.size,
+                    activeMechanics.keyLocations.size
+                ) + " 🔑",
+                1300L
+            )
+        } else {
+            triggerHapticClick()
+            SoundManager.playMove()
+        }
+
+        // Check Teleport Portal warp
+        if (!justTeleported) {
+            for (pair in activeMechanics.portalPairs) {
+                val dest = when (pos) {
+                    pair.pointA -> pair.pointB
+                    pair.pointB -> pair.pointA
+                    else -> null
+                }
+                if (dest != null) {
+                    playerX = dest.first
+                    playerY = dest.second
+                    justTeleported = true
+                    usedPortalInRun = true
+                    if (dest !in playerTrail) playerTrail = playerTrail + dest
+                    playerWalkedPath = playerWalkedPath + dest
+                    SoundManager.playPortal()
+                    triggerHapticCompletion()
+                    showFeedbackBanner(Localization.getString("portal_warped", currentLanguage), 1200L)
+                    checkAndUnlockAchievement("portal_jumper")
+                    break
+                }
+            }
+        }
+
+        // Check Limited Moves exhaustion
+        if (isLimitedMovesMode && stepsTaken >= moveLimitBudget) {
+            isOutOfMoves = true
+            stopTimer()
+            triggerHapticCollision()
+            SoundManager.playLockedDoor()
         }
     }
 
     /**
-     * Trigger completion effects and saves results to Room database.
+     * Allows pausing auto-transition so the player can inspect the Path Replay comparison.
      */
+    fun openPathReplay() {
+        transitionJob?.cancel()
+        autoTransitionCountdown = null
+        showPathReplayDialog = true
+    }
+
+    fun closePathReplayAndContinue() {
+        showPathReplayDialog = false
+        advanceAfterCompletion()
+    }
+
+    fun skipToNextLevelNow() {
+        transitionJob?.cancel()
+        autoTransitionCountdown = null
+        showPathReplayDialog = false
+        advanceAfterCompletion()
+    }
+
+    private fun advanceAfterCompletion() {
+        viewModelScope.launch {
+            when {
+                isSpecialStageActive -> {
+                    isTransitioning = true
+                    delay(250)
+                    levelCompleted = false
+                    isSpecialStageActive = false
+                    currentLevel = maxUnlockedLevel
+                    currentScreen = GameScreen.SPECIAL_SECTION
+                    delay(110)
+                    isTransitioning = false
+                }
+                isDailyChallengeActive -> {
+                    isTransitioning = true
+                    delay(250)
+                    levelCompleted = false
+                    isDailyChallengeActive = false
+                    currentLevel = maxUnlockedLevel
+                    currentScreen = GameScreen.WELCOME
+                    delay(110)
+                    isTransitioning = false
+                }
+                else -> startLevel(currentLevel + 1)
+            }
+        }
+    }
+
+    private fun checkAndUnlockAchievement(id: String) {
+        if (id in unlockedAchievementIds) return
+        viewModelScope.launch {
+            repository.unlockAchievement(id)
+            val def = MazeMechanics.ACHIEVEMENTS.find { it.id == id }
+            if (def != null) {
+                val title = Localization.getString(def.titleKey, currentLanguage)
+                showFeedbackBanner(Localization.getString("achievement_unlocked", currentLanguage, title), 2600L)
+            }
+        }
+    }
+
     private fun completeLevel() {
         levelCompleted = true
         stopTimer()
-        
+        hintJob?.cancel()
+        activeHintPath = emptyList()
+
         completionTimeMs = gameTimeTicks * 100L
         val secondsElapsed = (completionTimeMs / 1000f).toInt()
-        
-        // Calculate stars based on difficulty thresholds
+
         val (threeStarSec, twoStarSec) = getActiveStarThresholds()
         starsEarned = when {
             secondsElapsed <= threeStarSec -> 3
@@ -630,57 +1033,70 @@ class MazeViewModel(
             else -> 1
         }
 
-        // Calculate dynamic game score
-        val effectiveLevel = if (isSpecialStageActive) (mazeGrid?.size ?: 15) else currentLevel
+        val effectiveLevel = if (isSpecialStageActive || isDailyChallengeActive) (mazeGrid?.size ?: 15) else currentLevel
         val baseScore = 1000 + effectiveLevel * 100
-        val timePenalty = (completionTimeMs / 100).toInt() // 10 points per second (100ms units)
+        val timePenalty = (completionTimeMs / 100).toInt()
         val stepsPenalty = stepsTaken * 20
-        currentScore = maxOf(100, baseScore - timePenalty - stepsPenalty)
+        val efficiencyBonus = if (pathEfficiencyPercent >= 85) 250 else 0
+        currentScore = maxOf(100, baseScore - timePenalty - stepsPenalty + efficiencyBonus)
 
-        // Trigger celebratory visual particles
         triggerCompletionExplosion()
         triggerHapticCompletion()
         SoundManager.playWin()
 
-        // Persist level progress and unlock next level in Room database
         viewModelScope.launch {
-            if (!isSpecialStageActive) {
-                repository.saveProgress(currentLevel, starsEarned, completionTimeMs, currentScore, stepsTaken)
+            when {
+                isDailyChallengeActive -> {
+                    val (_, seed, size) = MazeMechanics.getDailyChallengeSpec(activeDailyDateKey)
+                    repository.saveDailyChallengeResult(
+                        dateKey = activeDailyDateKey,
+                        seed = seed,
+                        gridSize = size,
+                        stars = starsEarned,
+                        timeMs = completionTimeMs,
+                        steps = stepsTaken,
+                        score = currentScore
+                    )
+                    checkAndUnlockAchievement("daily_champion")
+                }
+                isSpecialStageActive -> {
+                    activeSpecialStageId?.let { stageId ->
+                        repository.recordSpecialStageCompletion(stageId, starsEarned, completionTimeMs, stepsTaken)
+                    }
+                    checkAndUnlockAchievement("special_winner")
+                }
+                else -> {
+                    repository.saveProgress(currentLevel, starsEarned, completionTimeMs, currentScore, stepsTaken)
+                    if (currentLevel + 1 >= 10) checkAndUnlockAchievement("reach_level_10")
+                    if (currentLevel + 1 >= 25) checkAndUnlockAchievement("reach_level_25")
+                    if (currentLevel >= 10 && hintsUsedInRun == 0) checkAndUnlockAchievement("hint_free")
+                }
             }
+
+            checkAndUnlockAchievement("first_win")
+            if (starsEarned == 3) checkAndUnlockAchievement("first_3_stars")
+            if (activeMechanics.keyLocations.isNotEmpty()) checkAndUnlockAchievement("key_master")
+            if (activeMechanics.hasFog) checkAndUnlockAchievement("fog_explorer")
+            if (usedPortalInRun) checkAndUnlockAchievement("portal_jumper")
+            if (isLimitedMovesMode) checkAndUnlockAchievement("limited_moves_win")
         }
 
-        // Trigger automatic next maze transition countdown (3 seconds)
+        // Auto-transition countdown (5s so players can glance at efficiency or tap View Path / Next Now)
         transitionJob?.cancel()
         transitionJob = viewModelScope.launch {
-            for (i in 3 downTo 1) {
+            for (i in 5 downTo 1) {
                 autoTransitionCountdown = i
                 delay(1000)
             }
-            if (isSpecialStageActive) {
-                isTransitioning = true
-                delay(280)
-                autoTransitionCountdown = null
-                levelCompleted = false
-                isSpecialStageActive = false
-                currentLevel = 1
-                currentScreen = GameScreen.SPECIAL_SECTION
-                delay(120)
-                isTransitioning = false
-            } else {
-                // Keep brief overlay visible while startLevel fades in the transition curtain
-                startLevel(currentLevel + 1)
+            if (!showPathReplayDialog) {
+                advanceAfterCompletion()
             }
         }
     }
 
-    /**
-     * Procedural explosion at the centre exit cell.
-     */
     private fun triggerCompletionExplosion() {
         val particles = mutableListOf<Particle>()
         val random = Random(System.currentTimeMillis())
-        
-        // Spawn 60 dynamic particles of different colors
         for (i in 0 until 60) {
             val angle = random.nextFloat() * 2f * Math.PI.toFloat()
             val speed = 2f + random.nextFloat() * 10f
@@ -700,22 +1116,15 @@ class MazeViewModel(
         }
         activeParticles = particles
 
-        // Animating loop
         particlesJob?.cancel()
         particlesJob = viewModelScope.launch {
             while (activeParticles.isNotEmpty() && levelCompleted) {
-                delay(16L) // ~60fps
-                val currentList = activeParticles.map { p ->
+                delay(16L)
+                activeParticles = activeParticles.map { p ->
                     p.life++
                     p.alpha = 1f - (p.life.toFloat() / p.maxLife.toFloat())
-                    p.copy(
-                        x = p.x + p.vx,
-                        y = p.y + p.vy,
-                        alpha = p.alpha,
-                        life = p.life
-                    )
+                    p.copy(x = p.x + p.vx, y = p.y + p.vy, alpha = p.alpha, life = p.life)
                 }.filter { it.life < it.maxLife }
-                activeParticles = currentList
             }
         }
     }
@@ -774,22 +1183,18 @@ class MazeViewModel(
         }
     }
 
-    /**
-     * Erases saved Room database progress.
-     */
     fun resetSavedProgress() {
         topRunsJob?.cancel()
         topRunsForCurrentLevel = emptyList()
         viewModelScope.launch {
             repository.resetProgress()
+            currentLevel = 1
+            savePref("last_level", "1")
             currentScreen = GameScreen.WELCOME
         }
     }
 }
 
-/**
- * Factory class for ViewModel instantiation.
- */
 class MazeViewModelFactory(
     private val application: Application,
     private val repository: ProgressRepository
