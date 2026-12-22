@@ -117,6 +117,12 @@ fun MazeCanvas(
         label = "pulseScale"
     )
 
+    // Cached drawing objects to avoid per-frame allocations
+    val shadowPaint = remember { Paint().asFrameworkPaint() }
+    val reusableKeyPath = remember { Path() }
+    val reusableHintPath = remember { Path() }
+    val reusableStarPath = remember { Path() }
+
     // Manual Pan and Zoom Gesture Configuration
     var scale by remember { mutableStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
@@ -160,7 +166,7 @@ fun MazeCanvas(
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
                             if (zoomChange != 1f || panChange != Offset.Zero) {
-                                scale = (scale * zoomChange).coerceIn(0.6f, 3.5f)
+                                scale = (scale * zoomChange).coerceIn(0.5f, 3.5f)
                                 val limitX = containerSize.width * 0.45f
                                 val limitY = containerSize.height * 0.45f
                                 panOffset = Offset(
@@ -262,15 +268,16 @@ fun MazeCanvas(
                     center = Offset(kcx, kcy)
                 )
                 // Glowing diamond key emblem
-                val keyPath = Path().apply {
+                reusableKeyPath.reset()
+                reusableKeyPath.apply {
                     moveTo(kcx, kcy - keyR)
                     lineTo(kcx + keyR * 0.85f, kcy)
                     lineTo(kcx, kcy + keyR)
                     lineTo(kcx - keyR * 0.85f, kcy)
                     close()
                 }
-                drawPath(keyPath, color = Color(0xFFF59E0B))
-                drawPath(keyPath, color = Color.White.copy(alpha = 0.9f), style = Stroke(width = max(1.5f, cellSize * 0.05f)))
+                drawPath(reusableKeyPath, color = Color(0xFFF59E0B))
+                drawPath(reusableKeyPath, color = Color.White.copy(alpha = 0.9f), style = Stroke(width = max(1.5f, cellSize * 0.05f)))
                 drawCircle(
                     color = Color(0xFFFEF3C7),
                     radius = keyR * 0.28f,
@@ -278,16 +285,58 @@ fun MazeCanvas(
                 )
             }
 
+            // --- 2.6. DRAW PULSING EXIT PORTAL / DOORWAY BEACON ---
+            if (exitX in 0 until gridSize && exitY in 0 until gridSize) {
+                val exCell = grid[exitX][exitY]
+                val ecx = exitX * cellSize + cameraX
+                val ecy = exitY * cellSize + cameraY
+                val eCenter = Offset(ecx + cellSize / 2f, ecy + cellSize / 2f)
+                val beaconColor = if (isExitUnlocked) palette.exitColor else Color(0xFFF59E0B)
+                val beaconRadius = cellSize * 0.34f * (0.9f + 0.14f * pulseScale)
+                drawCircle(
+                    color = beaconColor.copy(alpha = if (isExitUnlocked) 0.26f else 0.16f),
+                    radius = beaconRadius * 1.55f,
+                    center = eCenter
+                )
+                drawCircle(
+                    color = beaconColor,
+                    radius = beaconRadius,
+                    center = eCenter,
+                    style = Stroke(width = max(2f, cellSize * 0.08f))
+                )
+                if (isExitUnlocked) {
+                    drawCircle(
+                        color = beaconColor.copy(alpha = 0.85f),
+                        radius = beaconRadius * 0.42f,
+                        center = eCenter
+                    )
+                }
+                // Highlight the open outer doorway edge when unlocked
+                if (isExitUnlocked) {
+                    val doorStroke = max(3f, cellSize * 0.16f)
+                    when {
+                        !exCell.bottomWall && exitY == gridSize - 1 ->
+                            drawLine(beaconColor, Offset(ecx, ecy + cellSize), Offset(ecx + cellSize, ecy + cellSize), strokeWidth = doorStroke, cap = StrokeCap.Round)
+                        !exCell.topWall && exitY == 0 ->
+                            drawLine(beaconColor, Offset(ecx, ecy), Offset(ecx + cellSize, ecy), strokeWidth = doorStroke, cap = StrokeCap.Round)
+                        !exCell.rightWall && exitX == gridSize - 1 ->
+                            drawLine(beaconColor, Offset(ecx + cellSize, ecy), Offset(ecx + cellSize, ecy + cellSize), strokeWidth = doorStroke, cap = StrokeCap.Round)
+                        !exCell.leftWall && exitX == 0 ->
+                            drawLine(beaconColor, Offset(ecx, ecy), Offset(ecx, ecy + cellSize), strokeWidth = doorStroke, cap = StrokeCap.Round)
+                    }
+                }
+            }
+
             // --- 2.75. DRAW ACTIVE HINT PATH ---
             if (hintPath.size >= 2) {
-                val hPath = Path()
+                reusableHintPath.reset()
                 hintPath.forEachIndexed { idx, (hx, hy) ->
                     val pxH = hx * cellSize + cameraX + cellSize / 2f
                     val pyH = hy * cellSize + cameraY + cellSize / 2f
-                    if (idx == 0) hPath.moveTo(pxH, pyH) else hPath.lineTo(pxH, pyH)
+                    if (idx == 0) reusableHintPath.moveTo(pxH, pyH) else reusableHintPath.lineTo(pxH, pyH)
                 }
                 drawPath(
-                    path = hPath,
+                    path = reusableHintPath,
                     color = Color(0xFF38BDF8).copy(alpha = 0.35f + 0.25f * pulseScale.coerceIn(0f, 1f)),
                     style = Stroke(
                         width = max(3f, cellSize * 0.22f),
@@ -295,37 +344,47 @@ fun MazeCanvas(
                     )
                 )
                 drawPath(
-                    path = hPath,
+                    path = reusableHintPath,
                     color = Color(0xFFE0F2FE).copy(alpha = 0.95f),
                     style = Stroke(
                         width = max(1.5f, cellSize * 0.08f),
                         cap = StrokeCap.Round,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(cellSize * 0.25f, cellSize * 0.18f), 0f)
+                        pathEffect = PathEffect.dashPathEffect(
+                            floatArrayOf(max(2f, cellSize * 0.25f), max(2f, cellSize * 0.18f)),
+                            0f
+                        )
                     )
                 )
             }
 
-            // --- 3. DRAW MAZE WALLS (PREMIUM GLOW EFFECT) ---
+            // --- 3. DRAW MAZE WALLS (DEDUPLICATED + PREMIUM GLOW EFFECT) ---
             val wallStrokeWidth = max(2f, cellSize * 0.10f)
             val glowWidth = wallStrokeWidth * 2.8f
+            val tier2Dash = if (tier == 2) {
+                PathEffect.dashPathEffect(
+                    floatArrayOf(max(2f, wallStrokeWidth * 3f), max(2f, wallStrokeWidth * 1.5f)),
+                    0f
+                )
+            } else null
 
-            // Double Pass Wall Rendering: Pass 1 is Glow shadow, Pass 2 is Core Solid/Textured Line
-            grid.forEach { row ->
-                row.forEach { cell ->
+            for (x in 0 until gridSize) {
+                val col = grid[x]
+                for (y in 0 until col.size) {
+                    val cell = col[y]
                     val cx = cell.x * cellSize + cameraX
                     val cy = cell.y * cellSize + cameraY
 
-                    if (cell.topWall) {
-                        drawMazeWall(cx, cy, cx + cellSize, cy, wallStrokeWidth, glowWidth, palette.wallColor, palette.wallGlowColor, tier)
+                    if (cell.topWall && (y == 0 || !col[y - 1].bottomWall)) {
+                        drawMazeWall(cx, cy, cx + cellSize, cy, wallStrokeWidth, glowWidth, palette.wallColor, palette.wallGlowColor, tier, tier2Dash)
                     }
                     if (cell.bottomWall) {
-                        drawMazeWall(cx, cy + cellSize, cx + cellSize, cy + cellSize, wallStrokeWidth, glowWidth, palette.wallColor, palette.wallGlowColor, tier)
+                        drawMazeWall(cx, cy + cellSize, cx + cellSize, cy + cellSize, wallStrokeWidth, glowWidth, palette.wallColor, palette.wallGlowColor, tier, tier2Dash)
                     }
-                    if (cell.leftWall) {
-                        drawMazeWall(cx, cy, cx, cy + cellSize, wallStrokeWidth, glowWidth, palette.wallColor, palette.wallGlowColor, tier)
+                    if (cell.leftWall && (x == 0 || !grid[x - 1][y].rightWall)) {
+                        drawMazeWall(cx, cy, cx, cy + cellSize, wallStrokeWidth, glowWidth, palette.wallColor, palette.wallGlowColor, tier, tier2Dash)
                     }
                     if (cell.rightWall) {
-                        drawMazeWall(cx + cellSize, cy, cx + cellSize, cy + cellSize, wallStrokeWidth, glowWidth, palette.wallColor, palette.wallGlowColor, tier)
+                        drawMazeWall(cx + cellSize, cy, cx + cellSize, cy + cellSize, wallStrokeWidth, glowWidth, palette.wallColor, palette.wallGlowColor, tier, tier2Dash)
                     }
                 }
             }
@@ -339,19 +398,20 @@ fun MazeCanvas(
                 val gateGlow = gateColor.copy(alpha = 0.45f)
                 when {
                     !exCell.bottomWall && exitY == gridSize - 1 ->
-                        drawMazeWall(ecx, ecy + cellSize, ecx + cellSize, ecy + cellSize, wallStrokeWidth * 1.3f, glowWidth, gateColor, gateGlow, 4)
+                        drawMazeWall(ecx, ecy + cellSize, ecx + cellSize, ecy + cellSize, wallStrokeWidth * 1.3f, glowWidth, gateColor, gateGlow, 4, null)
                     !exCell.topWall && exitY == 0 ->
-                        drawMazeWall(ecx, ecy, ecx + cellSize, ecy, wallStrokeWidth * 1.3f, glowWidth, gateColor, gateGlow, 4)
+                        drawMazeWall(ecx, ecy, ecx + cellSize, ecy, wallStrokeWidth * 1.3f, glowWidth, gateColor, gateGlow, 4, null)
                     !exCell.rightWall && exitX == gridSize - 1 ->
-                        drawMazeWall(ecx + cellSize, ecy, ecx + cellSize, ecy + cellSize, wallStrokeWidth * 1.3f, glowWidth, gateColor, gateGlow, 4)
+                        drawMazeWall(ecx + cellSize, ecy, ecx + cellSize, ecy + cellSize, wallStrokeWidth * 1.3f, glowWidth, gateColor, gateGlow, 4, null)
                     !exCell.leftWall && exitX == 0 ->
-                        drawMazeWall(ecx, ecy, ecx, ecy + cellSize, wallStrokeWidth * 1.3f, glowWidth, gateColor, gateGlow, 4)
+                        drawMazeWall(ecx, ecy, ecx, ecy + cellSize, wallStrokeWidth * 1.3f, glowWidth, gateColor, gateGlow, 4, null)
                 }
             }
 
             // --- 4. DRAW PLAYER ORB WITH LIGHT FLARE ---
             val px = animPlayerX * cellSize + cameraX + (cellSize / 2f)
             val py = animPlayerY * cellSize + cameraY + (cellSize / 2f)
+            val playerCenter = Offset(px, py)
             val playerRadius = cellSize * 0.35f
 
             val pColor = palette.playerColor.toArgb()
@@ -360,43 +420,42 @@ fun MazeCanvas(
             when (ballStyle) {
                 BallStyle.CLASSIC -> {
                     drawIntoCanvas { canvas ->
-                        val playerPaint = Paint().asFrameworkPaint().apply {
-                            color = pColor
-                            setShadowLayer(cellSize * 0.5f, 0f, 0f, pColor)
-                        }
-                        canvas.nativeCanvas.drawCircle(px, py, playerRadius, playerPaint)
+                        shadowPaint.color = pColor
+                        shadowPaint.setShadowLayer(cellSize * 0.5f, 0f, 0f, pColor)
+                        canvas.nativeCanvas.drawCircle(px, py, playerRadius, shadowPaint)
                     }
                 }
                 BallStyle.CYBER_RING -> {
-                    // Draw outer hollow circle and an inner pulsing core dot
                     drawCircle(
                         color = baseColor,
                         radius = playerRadius,
+                        center = playerCenter,
                         style = Stroke(width = playerRadius * 0.3f)
                     )
                     drawCircle(
                         color = baseColor,
-                        radius = playerRadius * 0.35f
+                        radius = playerRadius * 0.35f,
+                        center = playerCenter
                     )
                 }
                 BallStyle.PLASMA_ORB -> {
-                    // Plasma orb has layered semi-transparent glow fields
                     for (i in 1..4) {
                         drawCircle(
                             color = baseColor.copy(alpha = 0.22f * i),
-                            radius = playerRadius * (1.1f - i * 0.2f)
+                            radius = playerRadius * (1.1f - i * 0.2f),
+                            center = playerCenter
                         )
                     }
                     drawCircle(
                         color = Color.White,
-                        radius = playerRadius * 0.25f
+                        radius = playerRadius * 0.25f,
+                        center = playerCenter
                     )
                 }
                 BallStyle.PULSING_STAR -> {
-                    // Pulsing star drawing
-                    val pulse = 1f + 0.15f * kotlin.math.sin(System.currentTimeMillis() / 150.0).toFloat()
-                    val r = playerRadius * pulse
-                    val path = Path().apply {
+                    val r = playerRadius * (0.94f + 0.14f * pulseScale)
+                    reusableStarPath.reset()
+                    reusableStarPath.apply {
                         moveTo(px, py - r)
                         quadraticTo(px, py, px + r, py)
                         quadraticTo(px, py, px, py + r)
@@ -404,11 +463,11 @@ fun MazeCanvas(
                         quadraticTo(px, py, px, py - r)
                         close()
                     }
-                    drawPath(path, color = baseColor)
+                    drawPath(reusableStarPath, color = baseColor)
                     drawCircle(
                         color = Color.White,
                         radius = playerRadius * 0.25f,
-                        center = Offset(px, py)
+                        center = playerCenter
                     )
                 }
             }
@@ -441,8 +500,8 @@ fun MazeCanvas(
                     0.52f to fogBaseColor.copy(alpha = 0.08f),
                     0.82f to fogBaseColor.copy(alpha = 0.72f),
                     1.0f to fogBaseColor.copy(alpha = 0.94f),
-                    center = Offset(px, py),
-                    radius = max(cellSize * 1.8f, lightRadius)
+                    center = playerCenter,
+                    radius = max(16f, max(cellSize * 1.8f, lightRadius))
                 )
                 drawRect(
                     brush = fogBrush,
@@ -464,7 +523,7 @@ fun MazeCanvas(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             IconButton(
-                onClick = { scale = (scale + 0.15f).coerceIn(0.3f, 3.5f) },
+                onClick = { scale = (scale + 0.15f).coerceIn(0.5f, 3.5f) },
                 modifier = Modifier.size(48.dp)
             ) {
                 Icon(
@@ -489,7 +548,7 @@ fun MazeCanvas(
                 )
             }
             IconButton(
-                onClick = { scale = (scale - 0.15f).coerceIn(0.3f, 3.5f) },
+                onClick = { scale = (scale - 0.15f).coerceIn(0.5f, 3.5f) },
                 modifier = Modifier.size(48.dp)
             ) {
                 Icon(
@@ -515,7 +574,8 @@ private fun DrawScope.drawMazeWall(
     glowWidth: Float,
     coreColor: Color,
     glowColor: Color,
-    tier: Int
+    tier: Int,
+    tier2DashEffect: PathEffect?
 ) {
     // Pass 1: Draw Thick semi-transparent glow path (all tiers get gorgeous glow)
     drawLine(
@@ -539,35 +599,15 @@ private fun DrawScope.drawMazeWall(
             )
         }
         2 -> {
-            // Tier 2 (Adventurer): Dashed/Tech-line style texture to represent complex pathways
-            val isHorizontal = Math.abs(startY - endY) < 0.1f
-            val length = if (isHorizontal) Math.abs(startX - endX) else Math.abs(startY - endY)
-            val dashLength = strokeWidth * 3f
-            val gapLength = strokeWidth * 1.5f
-            val totalPeriod = dashLength + gapLength
-            
-            var currentPos = 0f
-            while (currentPos < length) {
-                val nextDash = kotlin.math.min(currentPos + dashLength, length)
-                val segmentStart = if (isHorizontal) {
-                    Offset(startX + currentPos, startY)
-                } else {
-                    Offset(startX, startY + currentPos)
-                }
-                val segmentEnd = if (isHorizontal) {
-                    Offset(startX + nextDash, startY)
-                } else {
-                    Offset(startX, startY + nextDash)
-                }
-                drawLine(
-                    color = coreColor,
-                    start = segmentStart,
-                    end = segmentEnd,
-                    strokeWidth = strokeWidth,
-                    cap = StrokeCap.Round
-                )
-                currentPos += totalPeriod
-            }
+            // Tier 2 (Adventurer): Dashed/Tech-line style using native PathEffect (single draw call)
+            drawLine(
+                color = coreColor,
+                start = Offset(startX, startY),
+                end = Offset(endX, endY),
+                strokeWidth = strokeWidth,
+                cap = StrokeCap.Round,
+                pathEffect = tier2DashEffect
+            )
         }
         3 -> {
             // Tier 3 (Master): Textured brick pattern with physical masonry tick markers

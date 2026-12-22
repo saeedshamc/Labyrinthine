@@ -16,6 +16,10 @@ class ProgressRepository(private val progressDao: ProgressDao) {
         return progressDao.getProgressForLevel(level)
     }
 
+    suspend fun getMaxUnlockedLevel(): Int {
+        return progressDao.getMaxUnlockedLevel()?.coerceAtLeast(1) ?: 1
+    }
+
     /**
      * Saves progress for a completed level and automatically unlocks the next level.
      */

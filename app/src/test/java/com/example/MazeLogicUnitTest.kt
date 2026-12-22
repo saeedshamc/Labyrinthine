@@ -63,6 +63,18 @@ class MazeLogicUnitTest {
         assertNotNull(decoded)
         assertEquals(15, decoded!!.first)
         assertEquals(482913L, decoded.second)
+
+        val largeSeed = 7382910482913L
+        val largeCode = MazeMechanics.encodeShareCode(19, largeSeed)
+        val decodedLarge = MazeMechanics.decodeShareCode(largeCode)
+        assertNotNull(decodedLarge)
+        assertEquals(19, decodedLarge!!.first)
+        assertEquals(largeSeed, decodedLarge.second)
+
+        val minCode = MazeMechanics.encodeShareCode(15, Long.MIN_VALUE)
+        assertNotNull(MazeMechanics.decodeShareCode(minCode))
+
+        assertTrue(MazeMechanics.getTodayDateKey().matches(Regex("^\\d{8}$")))
     }
 
     @Test

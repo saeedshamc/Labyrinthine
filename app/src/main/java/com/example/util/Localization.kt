@@ -1,6 +1,7 @@
 package com.example.util
 
 import androidx.compose.ui.unit.LayoutDirection
+import java.util.Locale
 
 /**
  * Dynamic localisation dictionary supporting English (en) and Persian (fa).
@@ -46,7 +47,7 @@ object Localization {
         }
         val formatted = if (args.isNotEmpty()) {
             try {
-                String.format(raw, *args)
+                String.format(Locale.US, raw, *args)
             } catch (e: Exception) {
                 raw
             }
@@ -203,7 +204,9 @@ object Localization {
         "ach_hint_free_desc" to "Beat Level 10+ without any hints",
         "achievement_unlocked" to "Achievement Unlocked: %s",
         "level10_mechanics" to "Fog • Keys • Portals",
-        "data_safe_note" to "All progress and settings are saved safely across updates."
+        "data_safe_note" to "All progress and settings are saved safely across updates.",
+        "exit_unlocked" to "Exit Unlocked! Head to the glowing gate!",
+        "version_label" to "Version %s (Build %d)"
     )
 
     private val FA_STRINGS = mapOf(
@@ -353,6 +356,8 @@ object Localization {
         "ach_hint_free_desc" to "برد مرحله ۱۰+ بدون هیچ راهنمایی",
         "achievement_unlocked" to "دستاورد باز شد: %s",
         "level10_mechanics" to "تاریکی • کلید • پورتال",
-        "data_safe_note" to "تمامی رکوردها و تنظیمات شما هنگام آپدیت بازی حفظ می‌شوند."
+        "data_safe_note" to "تمامی رکوردها و تنظیمات شما هنگام آپدیت بازی حفظ می‌شوند.",
+        "exit_unlocked" to "خروجی باز شد! به سمت درگاه درخشان بروید!",
+        "version_label" to "نسخه %s (ساخت %d)"
     )
 }

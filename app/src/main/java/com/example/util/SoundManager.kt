@@ -25,7 +25,15 @@ object SoundManager {
     var isMusicEnabled: Boolean = true
     private var isAppInForeground: Boolean = true
 
+    private var isInitialized: Boolean = false
+
     init {
+        ensureInitialized()
+    }
+
+    @Synchronized
+    fun ensureInitialized() {
+        if (isInitialized) return
         try {
             generateMoveSound()
             generateCollisionSound()
@@ -35,6 +43,7 @@ object SoundManager {
             generateHintSound()
             generateLockSound()
             generateAmbientLoop()
+            isInitialized = true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize SoundManager", e)
         }
@@ -220,36 +229,41 @@ object SoundManager {
         return track
     }
 
-    private fun playTrack(track: AudioTrack?) {
+    private fun playTrack(trackProvider: () -> AudioTrack?) {
         if (!isSoundEnabled) return
+        ensureInitialized()
         try {
-            track?.let {
-                it.stop()
-                it.setPlaybackHeadPosition(0)
-                it.play()
+            trackProvider()?.let {
+                if (it.state == AudioTrack.STATE_INITIALIZED) {
+                    it.stop()
+                    it.setPlaybackHeadPosition(0)
+                    it.play()
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error playing track", e)
         }
     }
 
-    fun playMove() = playTrack(moveTrack)
-    fun playCollision() = playTrack(collisionTrack)
-    fun playWin() = playTrack(winTrack)
-    fun playKeyPickup() = playTrack(keyTrack)
-    fun playPortal() = playTrack(portalTrack)
-    fun playHint() = playTrack(hintTrack)
-    fun playLockedDoor() = playTrack(lockTrack)
+    fun playMove() = playTrack { moveTrack }
+    fun playCollision() = playTrack { collisionTrack }
+    fun playWin() = playTrack { winTrack }
+    fun playKeyPickup() = playTrack { keyTrack }
+    fun playPortal() = playTrack { portalTrack }
+    fun playHint() = playTrack { hintTrack }
+    fun playLockedDoor() = playTrack { lockTrack }
 
     fun syncAmbientMusic() {
         try {
-            val track = ambientTrack ?: return
             if (isMusicEnabled && isAppInForeground) {
-                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                ensureInitialized()
+                val track = ambientTrack ?: return
+                if (track.state == AudioTrack.STATE_INITIALIZED && track.playState != AudioTrack.PLAYSTATE_PLAYING) {
                     track.play()
                 }
             } else {
-                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                val track = ambientTrack ?: return
+                if (track.state == AudioTrack.STATE_INITIALIZED && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
                     track.pause()
                 }
             }
@@ -260,9 +274,11 @@ object SoundManager {
 
     fun setAppForeground(inForeground: Boolean) {
         isAppInForeground = inForeground
+        if (inForeground) ensureInitialized()
         syncAmbientMusic()
     }
 
+    @Synchronized
     fun release() {
         try {
             moveTrack?.release()
@@ -272,10 +288,24 @@ object SoundManager {
             portalTrack?.release()
             hintTrack?.release()
             lockTrack?.release()
-            ambientTrack?.stop()
-            ambientTrack?.release()
+            ambientTrack?.let {
+                if (it.state == AudioTrack.STATE_INITIALIZED && it.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    it.stop()
+                }
+                it.release()
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error releasing tracks", e)
+        } finally {
+            moveTrack = null
+            collisionTrack = null
+            winTrack = null
+            keyTrack = null
+            portalTrack = null
+            hintTrack = null
+            lockTrack = null
+            ambientTrack = null
+            isInitialized = false
         }
     }
 }

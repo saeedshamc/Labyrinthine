@@ -19,6 +19,9 @@ interface ProgressDao {
     @Query("SELECT * FROM level_progress WHERE level = :level LIMIT 1")
     suspend fun getProgressForLevel(level: Int): LevelProgress?
 
+    @Query("SELECT MAX(level) FROM level_progress WHERE isUnlocked = 1")
+    suspend fun getMaxUnlockedLevel(): Int?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdate(progress: LevelProgress)
 

@@ -55,7 +55,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
+import java.util.Locale
 import com.example.data.MazeCell
 import com.example.ui.theme.MazePalettes
 import com.example.ui.theme.WarmGold
@@ -314,7 +317,7 @@ fun WelcomeView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTier
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 38.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (selected) palette.accent else Color.Transparent)
                                     .clickable { viewModel.gameMode = mode }
@@ -596,11 +599,12 @@ fun SettingsView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                         ) {
                             Text(
                                 text = Localization.getString("en_lang_name", lang),
-                                color = if (viewModel.currentLanguage == Localization.Language.EN) Color.Black else palette.text,
+                                color = if (viewModel.currentLanguage == Localization.Language.EN) (if (viewModel.isDarkTheme) Color.Black else Color.White) else palette.text,
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .background(if (viewModel.currentLanguage == Localization.Language.EN) palette.accent else Color.Transparent)
                                     .clickable { viewModel.currentLanguage = Localization.Language.EN }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
                                     .testTag("lang_en_switch"),
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
@@ -609,11 +613,12 @@ fun SettingsView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                             )
                             Text(
                                 text = Localization.getString("fa_lang_name", lang),
-                                color = if (viewModel.currentLanguage == Localization.Language.FA) Color.Black else palette.text,
+                                color = if (viewModel.currentLanguage == Localization.Language.FA) (if (viewModel.isDarkTheme) Color.Black else Color.White) else palette.text,
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .background(if (viewModel.currentLanguage == Localization.Language.FA) palette.accent else Color.Transparent)
                                     .clickable { viewModel.currentLanguage = Localization.Language.FA }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
                                     .testTag("lang_fa_switch"),
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
@@ -655,11 +660,12 @@ fun SettingsView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                         ) {
                             Text(
                                 text = Localization.getString("light_mode", lang),
-                                color = if (!viewModel.isDarkTheme) Color.Black else palette.text,
+                                color = if (!viewModel.isDarkTheme) Color.White else palette.text,
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .background(if (!viewModel.isDarkTheme) palette.accent else Color.Transparent)
                                     .clickable { viewModel.isDarkTheme = false }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
                                     .testTag("theme_light_switch"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -670,9 +676,10 @@ fun SettingsView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                                 text = Localization.getString("dark_mode", lang),
                                 color = if (viewModel.isDarkTheme) Color.Black else palette.text,
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .background(if (viewModel.isDarkTheme) palette.accent else Color.Transparent)
                                     .clickable { viewModel.isDarkTheme = true }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
                                     .testTag("theme_dark_switch"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -714,11 +721,12 @@ fun SettingsView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                         ) {
                             Text(
                                 text = Localization.getString("swipes", lang),
-                                color = if (viewModel.controlScheme == ControlScheme.SWIPE) Color.Black else palette.text,
+                                color = if (viewModel.controlScheme == ControlScheme.SWIPE) (if (viewModel.isDarkTheme) Color.Black else Color.White) else palette.text,
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .background(if (viewModel.controlScheme == ControlScheme.SWIPE) palette.accent else Color.Transparent)
                                     .clickable { viewModel.controlScheme = ControlScheme.SWIPE }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
                                     .testTag("control_swipe_switch"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -727,11 +735,12 @@ fun SettingsView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                             )
                             Text(
                                 text = Localization.getString("joystick", lang),
-                                color = if (viewModel.controlScheme == ControlScheme.JOYSTICK) Color.Black else palette.text,
+                                color = if (viewModel.controlScheme == ControlScheme.JOYSTICK) (if (viewModel.isDarkTheme) Color.Black else Color.White) else palette.text,
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .background(if (viewModel.controlScheme == ControlScheme.JOYSTICK) palette.accent else Color.Transparent)
                                     .clickable { viewModel.controlScheme = ControlScheme.JOYSTICK }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
                                     .testTag("control_joystick_switch"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1113,6 +1122,19 @@ fun SettingsView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
                 modifier = Modifier.fillMaxWidth()
             )
 
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = Localization.getString("version_label", lang, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
+                color = palette.text.copy(alpha = 0.5f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("app_version_text")
+            )
+
             Spacer(modifier = Modifier.height(24.dp))
         }
     }
@@ -1151,7 +1173,7 @@ fun SettingsView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTie
 @Composable
 fun LevelSelectView(viewModel: MazeViewModel, palette: com.example.ui.theme.MazeTierPalette) {
     val lang = viewModel.currentLanguage
-    val progressList by viewModel.levelProgressList.collectAsState()
+    val progressList by viewModel.levelProgressList.collectAsStateWithLifecycle()
 
     BackHandler {
         viewModel.currentScreen = GameScreen.WELCOME
@@ -1270,6 +1292,7 @@ fun LevelSelectView(viewModel: MazeViewModel, palette: com.example.ui.theme.Maze
                 
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(20.dp))
                         .background(
                             if (isSelected) palette.accent
@@ -1284,7 +1307,8 @@ fun LevelSelectView(viewModel: MazeViewModel, palette: com.example.ui.theme.Maze
                         .clickable(enabled = isCatUnlocked) {
                             selectedCategoryState = catId
                         }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = label,
@@ -1863,7 +1887,7 @@ fun GameplayView(
                                             fontSize = 11.sp
                                         )
                                         val finalSec = (viewModel.completionTimeMs / 1000f)
-                                        val displaySecStr = Localization.formatNumbers(String.format("%.1f", finalSec), lang)
+                                        val displaySecStr = Localization.formatNumbers(String.format(Locale.US, "%.1f", finalSec), lang)
                                         Text(
                                             text = "${displaySecStr}s",
                                             color = palette.text,
@@ -2381,7 +2405,7 @@ fun SpecialSectionView(viewModel: MazeViewModel, palette: com.example.ui.theme.M
                                                 }
                                             }
                                             if (stage.bestTimeMs > 0L) {
-                                                val secStr = Localization.formatNumbers(String.format("%.1fs", stage.bestTimeMs / 1000f), lang)
+                                                val secStr = Localization.formatNumbers(String.format(Locale.US, "%.1fs", stage.bestTimeMs / 1000f), lang)
                                                 Text(
                                                     text = Localization.getString("best_short", lang, secStr),
                                                     color = palette.accent,
@@ -2467,6 +2491,7 @@ fun MinimapCanvas(
 ) {
     val gridSize = grid.size
     Canvas(modifier = Modifier.fillMaxSize()) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
         val mapCellSize = min(this.size.width, this.size.height) / gridSize.toFloat()
 
         // Draw solid wall outlines
@@ -2490,7 +2515,19 @@ fun MinimapCanvas(
             }
         }
 
-        // Draw player marker as pulsing green orb
+        // Draw exit marker on minimap
+        if (exitX in 0 until gridSize && exitY in 0 until gridSize) {
+            drawCircle(
+                color = palette.exitColor,
+                radius = max(3f, mapCellSize * 0.55f),
+                center = Offset(
+                    exitX * mapCellSize + mapCellSize / 2f,
+                    exitY * mapCellSize + mapCellSize / 2f
+                )
+            )
+        }
+
+        // Draw player marker as glowing orb
         drawCircle(
             color = palette.playerColor,
             radius = max(3f, mapCellSize * 0.5f),
@@ -2783,7 +2820,7 @@ fun LevelCompleteView(viewModel: MazeViewModel, palette: com.example.ui.theme.Ma
 
                 // Score Details Row: Time Taken, best record
                 val displaySec = (viewModel.completionTimeMs / 1000f)
-                val displaySecStr = Localization.formatNumbers(String.format("%.1f", displaySec), lang)
+                val displaySecStr = Localization.formatNumbers(String.format(Locale.US, "%.1f", displaySec), lang)
 
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -2871,7 +2908,7 @@ fun LevelCompleteView(viewModel: MazeViewModel, palette: com.example.ui.theme.Ma
                         val pbTimeMs = viewModel.levelProgressList.value.find { it.level == viewModel.currentLevel }?.bestTimeMs ?: 0L
                         if (pbTimeMs > 0L) {
                             val pbSec = pbTimeMs / 1000f
-                            val pbSecStr = Localization.formatNumbers(String.format("%.1f", pbSec), lang)
+                            val pbSecStr = Localization.formatNumbers(String.format(Locale.US, "%.1f", pbSec), lang)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -3045,7 +3082,7 @@ fun LeaderboardOverlay(
                         }
                         IconButton(
                             onClick = { isExpanded = false },
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -3067,7 +3104,7 @@ fun LeaderboardOverlay(
                     // Ranking rows
                     entries.take(5).forEach { entry ->
                         val displaySec = (entry.timeMs / 1000f)
-                        val displaySecStr = Localization.formatNumbers(String.format("%.1f", displaySec), lang)
+                        val displaySecStr = Localization.formatNumbers(String.format(Locale.US, "%.1f", displaySec), lang)
 
                         val isUser = entry.isUser
                         val entryBg = if (isUser) palette.accent.copy(alpha = 0.15f) else Color.Transparent

@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -137,7 +138,7 @@ fun AchievementsDialog(
                             "special_creator" -> Icons.Default.Build
                             "special_winner" -> Icons.Default.MilitaryTech
                             "daily_champion" -> Icons.Default.Today
-                            "limited_moves_win" -> Icons.Default.DirectionsWalk
+                            "limited_moves_win" -> Icons.AutoMirrored.Filled.DirectionsWalk
                             else -> Icons.Default.Psychology
                         }
 
@@ -324,6 +325,7 @@ private fun PathComparisonCanvas(
 ) {
     val gridSize = grid.size
     Canvas(modifier = Modifier.fillMaxSize()) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
         val cellSize = min(size.width, size.height) / gridSize.toFloat()
         val offsetX = (size.width - cellSize * gridSize) / 2f
         val offsetY = (size.height - cellSize * gridSize) / 2f
@@ -370,7 +372,10 @@ private fun PathComparisonCanvas(
                 style = Stroke(
                     width = (cellSize * 0.14f).coerceAtLeast(2f),
                     cap = StrokeCap.Round,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(cellSize * 0.35f, cellSize * 0.25f), 0f)
+                    pathEffect = PathEffect.dashPathEffect(
+                        floatArrayOf((cellSize * 0.35f).coerceAtLeast(2f), (cellSize * 0.25f).coerceAtLeast(2f)),
+                        0f
+                    )
                 )
             )
         }
@@ -480,7 +485,7 @@ fun OutOfMovesDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.DirectionsWalk,
+                    imageVector = Icons.AutoMirrored.Filled.DirectionsWalk,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(52.dp)

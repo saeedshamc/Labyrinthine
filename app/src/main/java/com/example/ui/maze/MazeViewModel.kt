@@ -25,12 +25,15 @@ import com.example.util.MazeMechanics
 import com.example.util.MazeMechanicsConfig
 import com.example.util.SoundManager
 import com.example.util.SpecialDifficulty
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -391,9 +394,14 @@ class MazeViewModel(
     fun observeTopRuns(level: Int) {
         topRunsJob?.cancel()
         topRunsJob = viewModelScope.launch {
-            repository.getTopRunsForLevel(level).collect {
-                topRunsForCurrentLevel = it
-            }
+            repository.getTopRunsForLevel(level)
+                .catch { e ->
+                    android.util.Log.e("MazeViewModel", "Failed to observe top runs for level $level", e)
+                    emit(emptyList())
+                }
+                .collect {
+                    topRunsForCurrentLevel = it
+                }
         }
     }
 
@@ -448,9 +456,11 @@ class MazeViewModel(
         prefs["trail_style"]?.let { name ->
             runCatching { TrailColorStyle.valueOf(name) }.getOrNull()?.let { _selectedTrailColor = it }
         }
-        prefs["last_level"]?.toIntOrNull()?.let { lvl ->
-            if (lvl >= 1) currentLevel = lvl
-        }
+        val savedLastLevel = prefs["last_level"]?.toIntOrNull()?.takeIf { it >= 1 }
+        val maxUnlocked = repository.getMaxUnlockedLevel()
+        currentLevel = savedLastLevel ?: maxUnlocked
+        if (maxUnlocked >= 10) checkAndUnlockAchievement("reach_level_10")
+        if (maxUnlocked >= 25) checkAndUnlockAchievement("reach_level_25")
     }
 
     private fun savePref(key: String, value: String) {
@@ -495,42 +505,87 @@ class MazeViewModel(
         grid: Array<Array<MazeCell>>,
         size: Int,
         seed: Long
-    ) {
+    ): Pair<Int, Int> {
         val random = java.util.Random(seed)
         val edgeChoices = if (size >= 11) 4 else 2
-        when (random.nextInt(edgeChoices)) {
+        return when (random.nextInt(edgeChoices)) {
             0 -> {
-                exitX = size / 2 + random.nextInt(size - size / 2)
-                exitY = size - 1
-                grid[exitX][exitY].bottomWall = false
+                val ex = size / 2 + random.nextInt(size - size / 2)
+                val ey = size - 1
+                grid[ex][ey].bottomWall = false
+                ex to ey
             }
             1 -> {
-                exitX = size - 1
-                exitY = size / 2 + random.nextInt(size - size / 2)
-                grid[exitX][exitY].rightWall = false
+                val ex = size - 1
+                val ey = size / 2 + random.nextInt(size - size / 2)
+                grid[ex][ey].rightWall = false
+                ex to ey
             }
             2 -> {
-                exitX = size / 2 + random.nextInt(size - size / 2)
-                exitY = 0
-                grid[exitX][exitY].topWall = false
+                val ex = size / 2 + random.nextInt(size - size / 2)
+                val ey = 0
+                grid[ex][ey].topWall = false
+                ex to ey
             }
             else -> {
-                exitX = 0
-                exitY = size / 2 + random.nextInt(size - size / 2)
-                grid[exitX][exitY].leftWall = false
+                val ex = 0
+                val ey = size / 2 + random.nextInt(size - size / 2)
+                grid[ex][ey].leftWall = false
+                ex to ey
             }
         }
     }
 
-    private fun setupSessionState(
-        grid: Array<Array<MazeCell>>,
-        level: Int,
+    private data class PreparedMazeSession(
+        val grid: Array<Array<MazeCell>>,
+        val exitPos: Pair<Int, Int>,
+        val mechanics: MazeMechanicsConfig,
+        val optimalPath: List<Pair<Int, Int>>,
+        val moveLimitBudget: Int,
+        val seed: Long
+    )
+
+    private suspend fun buildSessionOffMain(
+        size: Int,
+        levelForMechanics: Int,
         seed: Long,
+        exitSeed: Long,
         isDaily: Boolean,
         isSpecial: Boolean
-    ) {
-        currentActiveSeed = seed
-        mazeGrid = grid
+    ): PreparedMazeSession = withContext(Dispatchers.Default) {
+        val generatedGrid = MazeGenerator.generate(size, size, seed = seed)
+        val exitPos = placeExitOnOuterBorder(generatedGrid, size, exitSeed)
+        val mechanics = MazeMechanics.generateMechanics(
+            grid = generatedGrid,
+            exitX = exitPos.first,
+            exitY = exitPos.second,
+            level = levelForMechanics,
+            seed = seed,
+            isDaily = isDaily,
+            isSpecial = isSpecial
+        )
+        val optPath = MazeMechanics.computeFullOptimalPath(
+            grid = generatedGrid,
+            start = 0 to 0,
+            exit = exitPos,
+            remainingKeys = mechanics.keyLocations,
+            portals = mechanics.portalPairs
+        )
+        PreparedMazeSession(
+            grid = generatedGrid,
+            exitPos = exitPos,
+            mechanics = mechanics,
+            optimalPath = optPath,
+            moveLimitBudget = MazeMechanics.calculateMoveBudget(optPath.size),
+            seed = seed
+        )
+    }
+
+    private fun applyPreparedSession(session: PreparedMazeSession) {
+        currentActiveSeed = session.seed
+        mazeGrid = session.grid
+        exitX = session.exitPos.first
+        exitY = session.exitPos.second
         playerX = 0
         playerY = 0
         playerTrail = listOf(0 to 0)
@@ -542,27 +597,10 @@ class MazeViewModel(
         activeHintPath = emptyList()
         hintJob?.cancel()
 
-        val mechanics = MazeMechanics.generateMechanics(
-            grid = grid,
-            exitX = exitX,
-            exitY = exitY,
-            level = level,
-            seed = seed,
-            isDaily = isDaily,
-            isSpecial = isSpecial
-        )
-        activeMechanics = mechanics
-        hintsRemaining = mechanics.maxHints
-
-        val optPath = MazeMechanics.computeFullOptimalPath(
-            grid = grid,
-            start = 0 to 0,
-            exit = exitX to exitY,
-            remainingKeys = mechanics.keyLocations,
-            portals = mechanics.portalPairs
-        )
-        optimalPath = optPath
-        moveLimitBudget = MazeMechanics.calculateMoveBudget(optPath.size)
+        activeMechanics = session.mechanics
+        hintsRemaining = session.mechanics.maxHints
+        optimalPath = session.optimalPath
+        moveLimitBudget = session.moveLimitBudget
 
         levelCompleted = false
         isOutOfMoves = false
@@ -585,19 +623,25 @@ class MazeViewModel(
         autoTransitionCountdown = null
         showFullCompleteDialog = false
         isPaused = false
-        isSpecialStageActive = false
-        isDailyChallengeActive = false
         startLevelJob = viewModelScope.launch {
             isTransitioning = true
             delay(250)
+            val size = DifficultyCurve.getGridSize(safeLevel)
+            val seed = safeLevel.toLong() * 9997L
+            val session = buildSessionOffMain(
+                size = size,
+                levelForMechanics = safeLevel,
+                seed = seed,
+                exitSeed = safeLevel.toLong() * 12345L,
+                isDaily = false,
+                isSpecial = false
+            )
+            isSpecialStageActive = false
+            isDailyChallengeActive = false
             currentLevel = safeLevel
             savePref("last_level", safeLevel.toString())
             observeTopRuns(safeLevel)
-            val size = DifficultyCurve.getGridSize(safeLevel)
-            val seed = safeLevel.toLong() * 9997L
-            val generatedGrid = MazeGenerator.generate(size, size, seed = seed)
-            placeExitOnOuterBorder(generatedGrid, size, safeLevel.toLong() * 12345L)
-            setupSessionState(generatedGrid, safeLevel, seed, isDaily = false, isSpecial = false)
+            applyPreparedSession(session)
 
             currentScreen = GameScreen.GAME_PLAY
             startTimer()
@@ -615,19 +659,25 @@ class MazeViewModel(
         autoTransitionCountdown = null
         showFullCompleteDialog = false
         isPaused = false
-        isSpecialStageActive = true
-        isDailyChallengeActive = false
-        activeSpecialStageId = stage.id
-        activeSpecialStageName = stage.name
 
         startLevelJob = viewModelScope.launch {
             isTransitioning = true
             delay(250)
+            val safeSize = stage.gridSize.coerceIn(5, 89)
+            val session = buildSessionOffMain(
+                size = safeSize,
+                levelForMechanics = -1,
+                seed = stage.seed,
+                exitSeed = stage.seed,
+                isDaily = false,
+                isSpecial = true
+            )
+            isSpecialStageActive = true
+            isDailyChallengeActive = false
+            activeSpecialStageId = stage.id
+            activeSpecialStageName = stage.name
             currentLevel = -1
-            val size = stage.gridSize
-            val generatedGrid = MazeGenerator.generate(size, size, seed = stage.seed)
-            placeExitOnOuterBorder(generatedGrid, size, stage.seed)
-            setupSessionState(generatedGrid, -1, stage.seed, isDaily = false, isSpecial = true)
+            applyPreparedSession(session)
 
             currentScreen = GameScreen.GAME_PLAY
             startTimer()
@@ -645,20 +695,25 @@ class MazeViewModel(
         autoTransitionCountdown = null
         showFullCompleteDialog = false
         isPaused = false
-        isSpecialStageActive = false
-        isDailyChallengeActive = true
 
         val (dateKey, seed, size) = MazeMechanics.getDailyChallengeSpec()
-        activeDailyDateKey = dateKey
-        activeSpecialStageName = Localization.getString("daily_challenge", currentLanguage)
-
         startLevelJob = viewModelScope.launch {
             isTransitioning = true
             delay(250)
+            val session = buildSessionOffMain(
+                size = size,
+                levelForMechanics = 15,
+                seed = seed,
+                exitSeed = seed xor 0x2F6E2B1L,
+                isDaily = true,
+                isSpecial = false
+            )
+            isSpecialStageActive = false
+            isDailyChallengeActive = true
+            activeDailyDateKey = dateKey
+            activeSpecialStageName = Localization.getString("daily_challenge", currentLanguage)
             currentLevel = -2
-            val generatedGrid = MazeGenerator.generate(size, size, seed = seed)
-            placeExitOnOuterBorder(generatedGrid, size, seed xor 0x2F6E2B1L)
-            setupSessionState(generatedGrid, 15, seed, isDaily = true, isSpecial = false)
+            applyPreparedSession(session)
 
             currentScreen = GameScreen.GAME_PLAY
             startTimer()
@@ -755,7 +810,7 @@ class MazeViewModel(
         difficulty: SpecialDifficulty = selectedSpecialDifficulty
     ) {
         viewModelScope.launch {
-            val randomSeed = abs(Random.nextLong())
+            val randomSeed = Random.nextLong(100_000L, 9_999_999L)
             val rawSize = Random.nextInt(difficulty.sizeRange.first, difficulty.sizeRange.last + 1)
             val oddSize = if (rawSize % 2 == 0) rawSize + 1 else rawSize
 
@@ -910,15 +965,17 @@ class MazeViewModel(
             SoundManager.playKeyPickup()
             triggerHapticCompletion()
             activeHintPath = emptyList()
-            showFeedbackBanner(
+            val bannerMsg = if (collectedKeys.size >= activeMechanics.keyLocations.size) {
+                Localization.getString("exit_unlocked", currentLanguage)
+            } else {
                 Localization.getString(
                     "keys_progress",
                     currentLanguage,
                     collectedKeys.size,
                     activeMechanics.keyLocations.size
-                ) + " 🔑",
-                1300L
-            )
+                )
+            }
+            showFeedbackBanner(bannerMsg, 1600L)
         } else {
             triggerHapticClick()
             SoundManager.playMove()
@@ -1130,11 +1187,21 @@ class MazeViewModel(
         }
     }
 
+    private fun getVibrator(): Vibrator? {
+        val app = getApplication<Application>()
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            val mgr = app.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager
+            mgr?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }
+
     private fun triggerHapticClick() {
         if (!hapticEnabled) return
         try {
-            val vibrator = getApplication<Application>().getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            vibrator?.let {
+            getVibrator()?.let {
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                     it.vibrate(android.os.VibrationEffect.createOneShot(10, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
                 } else {
@@ -1150,8 +1217,7 @@ class MazeViewModel(
     private fun triggerHapticCollision() {
         if (!hapticEnabled) return
         try {
-            val vibrator = getApplication<Application>().getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            vibrator?.let {
+            getVibrator()?.let {
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                     it.vibrate(android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_DOUBLE_CLICK))
                 } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
@@ -1169,8 +1235,7 @@ class MazeViewModel(
     private fun triggerHapticCompletion() {
         if (!hapticEnabled) return
         try {
-            val vibrator = getApplication<Application>().getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            vibrator?.let {
+            getVibrator()?.let {
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                     val pattern = longArrayOf(0, 50, 40, 100)
                     it.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1))
@@ -1187,10 +1252,14 @@ class MazeViewModel(
     fun resetSavedProgress() {
         topRunsJob?.cancel()
         topRunsForCurrentLevel = emptyList()
+        _selectedBallStyle = BallStyle.CLASSIC
+        _selectedTrailColor = TrailColorStyle.MATCH_THEME
         viewModelScope.launch {
             repository.resetProgress()
+            repository.setPreference("ball_style", BallStyle.CLASSIC.name)
+            repository.setPreference("trail_style", TrailColorStyle.MATCH_THEME.name)
+            repository.setPreference("last_level", "1")
             currentLevel = 1
-            savePref("last_level", "1")
             currentScreen = GameScreen.WELCOME
         }
     }

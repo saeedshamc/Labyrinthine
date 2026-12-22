@@ -3,6 +3,7 @@ package com.example.util
 import com.example.data.MazeCell
 import java.util.ArrayDeque
 import java.util.Calendar
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.random.Random
@@ -229,6 +230,7 @@ object MazeMechanics {
     private fun bfsDistances(grid: Array<Array<MazeCell>>, start: Pair<Int, Int>): Array<IntArray> {
         val size = grid.size
         val dist = Array(size) { IntArray(size) { -1 } }
+        if (start.first !in 0 until size || start.second !in 0 until size) return dist
         val queue = ArrayDeque<Pair<Int, Int>>()
         dist[start.first][start.second] = 0
         queue.add(start)
@@ -284,6 +286,8 @@ object MazeMechanics {
     ): List<Pair<Int, Int>> {
         val size = grid.size
         if (start == goal) return listOf(start)
+        if (start.first !in 0 until size || start.second !in 0 until size) return listOf(start)
+        if (goal.first !in 0 until size || goal.second !in 0 until size) return listOf(start)
         val visited = Array(size) { BooleanArray(size) }
         val parent = mutableMapOf<Pair<Int, Int>, Pair<Int, Int>>()
         val queue = ArrayDeque<Pair<Int, Int>>()
@@ -365,13 +369,14 @@ object MazeMechanics {
 
     /**
      * Returns today's date key (e.g., "20261222") for the Daily Challenge.
+     * Always uses Locale.US so Persian/Arabic device locales still produce ASCII keys.
      */
     fun getTodayDateKey(): String {
         val cal = Calendar.getInstance()
         val year = cal.get(Calendar.YEAR)
         val month = cal.get(Calendar.MONTH) + 1
         val day = cal.get(Calendar.DAY_OF_MONTH)
-        return String.format("%04d%02d%02d", year, month, day)
+        return String.format(Locale.US, "%04d%02d%02d", year, month, day)
     }
 
     /**
@@ -387,10 +392,10 @@ object MazeMechanics {
     }
 
     /**
-     * Encodes a Special Stage into a compact, shareable seed code (e.g. "LAB-15-482913").
+     * Encodes a Special Stage into a compact, lossless shareable seed code (e.g. "LAB-15-482913").
      */
     fun encodeShareCode(gridSize: Int, seed: Long): String {
-        val positiveSeed = abs(seed % 10_000_000L)
+        val positiveSeed = if (seed == Long.MIN_VALUE) 0L else abs(seed)
         return "LAB-$gridSize-$positiveSeed"
     }
 
@@ -399,9 +404,9 @@ object MazeMechanics {
      * Returns Pair(gridSize, seed) or null if invalid.
      */
     fun decodeShareCode(raw: String): Pair<Int, Long>? {
-        val cleaned = raw.trim().uppercase()
+        val cleaned = raw.trim().uppercase(Locale.US)
         if (cleaned.isEmpty()) return null
-        val match = Regex("^LAB-(\\d{1,2})-(\\d{1,12})$").matchEntire(cleaned)
+        val match = Regex("^LAB-(\\d{1,2})-(\\d{1,19})$").matchEntire(cleaned)
         if (match != null) {
             val size = match.groupValues[1].toIntOrNull() ?: return null
             val seed = match.groupValues[2].toLongOrNull() ?: return null
@@ -409,6 +414,6 @@ object MazeMechanics {
             return clampedSize to seed
         }
         val numeric = cleaned.toLongOrNull() ?: return null
-        return 15 to abs(numeric)
+        return 15 to (if (numeric == Long.MIN_VALUE) 0L else abs(numeric))
     }
 }
