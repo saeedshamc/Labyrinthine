@@ -88,6 +88,85 @@ class MazeLogicUnitTest {
         assertEquals("مرحله ۴۲", faLevel)
     }
 
+    @Test
+    fun level60AndAllTiersGenerateAndSolveSafely() {
+        val levelsToTest = (1..120).toList() + listOf(150, 200, 300, 400, 500, 1000)
+        for (level in levelsToTest) {
+            val size = DifficultyCurve.getGridSize(level)
+            assertTrue("Grid size must be positive odd for level $level", size >= 5 && size % 2 == 1)
+            val seed = level.toLong() * 9997L
+            val grid = MazeGenerator.generate(size, size, seed = seed)
+            val exitPos = placeExitDeterministic(grid, size, level.toLong() * 12345L)
+            val mechanics = MazeMechanics.generateMechanics(
+                grid = grid,
+                exitX = exitPos.first,
+                exitY = exitPos.second,
+                level = level,
+                seed = seed,
+                isDaily = false,
+                isSpecial = false
+            )
+            if (level >= 60) {
+                assertEquals("Level $level should have 3 keys", 3, mechanics.keyLocations.size)
+                assertEquals("Level $level should have 2 portal pairs", 2, mechanics.portalPairs.size)
+            }
+            val optPath = MazeMechanics.computeFullOptimalPath(
+                grid = grid,
+                start = 0 to 0,
+                exit = exitPos,
+                remainingKeys = mechanics.keyLocations,
+                portals = mechanics.portalPairs
+            )
+            assertTrue("Optimal path must exist for level $level", optPath.size >= 2)
+            assertEquals(0 to 0, optPath.first())
+            assertEquals(exitPos, optPath.last())
+        }
+    }
+
+    @Test
+    fun nonPositiveLevelGridSizeIsSafe() {
+        for (lvl in listOf(0, -1, -2, -100, -2000)) {
+            val size = DifficultyCurve.getGridSize(lvl)
+            assertTrue("Grid size for level $lvl must be >= 5, got $size", size >= 5)
+            assertTrue("Grid size for level $lvl must be odd, got $size", size % 2 == 1)
+        }
+    }
+
+    private fun placeExitDeterministic(
+        grid: Array<Array<com.example.data.MazeCell>>,
+        size: Int,
+        seed: Long
+    ): Pair<Int, Int> {
+        val random = java.util.Random(seed)
+        val edgeChoices = if (size >= 11) 4 else 2
+        return when (random.nextInt(edgeChoices)) {
+            0 -> {
+                val ex = size / 2 + random.nextInt(size - size / 2)
+                val ey = size - 1
+                grid[ex][ey].bottomWall = false
+                ex to ey
+            }
+            1 -> {
+                val ex = size - 1
+                val ey = size / 2 + random.nextInt(size - size / 2)
+                grid[ex][ey].rightWall = false
+                ex to ey
+            }
+            2 -> {
+                val ex = size / 2 + random.nextInt(size - size / 2)
+                val ey = 0
+                grid[ex][ey].topWall = false
+                ex to ey
+            }
+            else -> {
+                val ex = 0
+                val ey = size / 2 + random.nextInt(size - size / 2)
+                grid[ex][ey].leftWall = false
+                ex to ey
+            }
+        }
+    }
+
     private fun isFullyConnected(grid: Array<Array<com.example.data.MazeCell>>): Boolean {
         val size = grid.size
         val visited = Array(size) { BooleanArray(size) }

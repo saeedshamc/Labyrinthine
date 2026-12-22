@@ -12,6 +12,7 @@ object DifficultyCurve {
      */
     fun getGridSize(level: Int): Int {
         val rawSize = when {
+            level <= 0 -> 5
             level in 1..10 -> 5 + (level - 1) * 1 // 5 to 14
             level in 11..50 -> {
                 val ratio = (level - 11) / 39f

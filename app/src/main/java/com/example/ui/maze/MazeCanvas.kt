@@ -196,11 +196,12 @@ fun MazeCanvas(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val canvasWidth = this.size.width
             val canvasHeight = this.size.height
+            if (canvasWidth <= 0f || canvasHeight <= 0f) return@Canvas
             val centerOffset = Offset(canvasWidth / 2f, canvasHeight / 2f)
 
             // Let each cell size be dynamically adjusted to fit
             val baseCellSizePx = min(canvasWidth, canvasHeight) / max(gridSize + 2, 8).toFloat()
-            val cellSize = baseCellSizePx * scale
+            val cellSize = max(1f, baseCellSizePx * scale)
 
             // Auto-centering mechanism: centers the viewport on the player orb
             // If the user has dragged (panOffset != Zero), respect their manual panning

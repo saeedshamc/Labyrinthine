@@ -1762,7 +1762,7 @@ fun GameplayView(
                 }
 
                 // Render Optional Corner Mini-map Overlay for complex mazes (Tiers 3+)
-                val isComplex = if (viewModel.isSpecialStageActive) grid.size >= 15 else DifficultyCurve.getGridSize(viewModel.currentLevel) >= 21
+                val isComplex = if (viewModel.isSpecialStageActive || viewModel.isDailyChallengeActive) grid.size >= 15 else DifficultyCurve.getGridSize(viewModel.currentLevel) >= 21
                 if (viewModel.minimapEnabled && isComplex) {
                     Box(
                         modifier = Modifier

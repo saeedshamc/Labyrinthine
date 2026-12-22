@@ -138,15 +138,19 @@ object MazeMechanics {
             }
         }
 
-        // Score candidates: reward dead-ends, distance from start, and being off direct path
-        val scoredCandidates = candidates.sortedByDescending { (x, y) ->
-            val cell = grid[x][y]
-            val wallCount = listOf(cell.topWall, cell.rightWall, cell.bottomWall, cell.leftWall).count { it }
-            val deadEndBonus = if (wallCount >= 3) 12 else 0
-            val offPathBonus = if ((x to y) !in directPathSet) 6 else 0
-            val distScore = distFromStart[x][y]
-            deadEndBonus + offPathBonus + distScore + rng.nextInt(4)
-        }
+        // Score candidates once before sorting so the comparator is strictly deterministic (avoids TimSort contract crash)
+        val scoredCandidates = candidates
+            .map { (x, y) ->
+                val cell = grid[x][y]
+                val wallCount = listOf(cell.topWall, cell.rightWall, cell.bottomWall, cell.leftWall).count { it }
+                val deadEndBonus = if (wallCount >= 3) 12 else 0
+                val offPathBonus = if ((x to y) !in directPathSet) 6 else 0
+                val distScore = distFromStart[x][y]
+                val score = deadEndBonus + offPathBonus + distScore + rng.nextInt(4)
+                (x to y) to score
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
 
         val keys = mutableListOf<Pair<Int, Int>>()
         for (candidate in scoredCandidates) {

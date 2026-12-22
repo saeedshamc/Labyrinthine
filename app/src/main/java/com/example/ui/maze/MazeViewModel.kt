@@ -579,6 +579,7 @@ class MazeViewModel(
      * Prepares and starts a specific standard level.
      */
     fun startLevel(level: Int) {
+        val safeLevel = level.coerceAtLeast(1)
         transitionJob?.cancel()
         startLevelJob?.cancel()
         autoTransitionCountdown = null
@@ -589,14 +590,14 @@ class MazeViewModel(
         startLevelJob = viewModelScope.launch {
             isTransitioning = true
             delay(250)
-            currentLevel = level
-            savePref("last_level", level.toString())
-            observeTopRuns(level)
-            val size = DifficultyCurve.getGridSize(level)
-            val seed = level.toLong() * 9997L
+            currentLevel = safeLevel
+            savePref("last_level", safeLevel.toString())
+            observeTopRuns(safeLevel)
+            val size = DifficultyCurve.getGridSize(safeLevel)
+            val seed = safeLevel.toLong() * 9997L
             val generatedGrid = MazeGenerator.generate(size, size, seed = seed)
-            placeExitOnOuterBorder(generatedGrid, size, level.toLong() * 12345L)
-            setupSessionState(generatedGrid, level, seed, isDaily = false, isSpecial = false)
+            placeExitOnOuterBorder(generatedGrid, size, safeLevel.toLong() * 12345L)
+            setupSessionState(generatedGrid, safeLevel, seed, isDaily = false, isSpecial = false)
 
             currentScreen = GameScreen.GAME_PLAY
             startTimer()
