@@ -30,14 +30,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -2004,7 +2010,7 @@ fun GameplayView(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = bottomClearance)
-                        .height(joystickSize + 8.dp),
+                        .height(joystickSize + 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     // Lock D-Pad spatial directions to LTR so Left/Right never swap in Persian RTL
@@ -2541,6 +2547,9 @@ fun MinimapCanvas(
 
 /**
  * --- 6. SMOOTH HYBRID ANALOG + D-PAD JOYSTICK CONTROLS ---
+ * Features generous touch capture, diagonal hysteresis to avoid jitter,
+ * live analog speed scaling (gentle = precise step, full push = fast glide),
+ * instant knob tracking with bouncy release, and a glowing directional arc.
  */
 @Composable
 fun JoystickControls(
@@ -2549,53 +2558,95 @@ fun JoystickControls(
     padSize: Dp = 160.dp
 ) {
     val density = LocalDensity.current
-    var activeDirection by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var targetKnobOffset by remember { mutableStateOf(Offset.Zero) }
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
 
-    val animatedKnobOffset by animateOffsetAsState(
-        targetValue = targetKnobOffset,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "joystick_knob_offset"
+    var activeDirection by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var isPressed by remember { mutableStateOf(false) }
+    var analogStrength by remember { mutableFloatStateOf(0f) }
+
+    // Instant tracking while pressed, smooth bouncy snap-back on release
+    val knobOffsetAnim = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val knobScale by animateFloatAsState(
+        targetValue = if (isPressed) 1.1f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
+        label = "joystick_knob_scale"
     )
 
-    val knobSize = (padSize * 0.28f).coerceIn(38.dp, 46.dp)
+    val knobSize = (padSize * 0.28f).coerceIn(40.dp, 48.dp)
     val arrowBoxSize = (padSize * 0.34f).coerceAtLeast(48.dp)
     val arrowIconSize = (padSize * 0.22f).coerceIn(30.dp, 36.dp)
+    val touchPaddingH = 16.dp
+    val touchPaddingV = 6.dp
 
+    // Clear active state automatically if gameplay pauses, completes, or runs out of moves
+    val gameplayBlocked = viewModel.isPaused || viewModel.levelCompleted || viewModel.isOutOfMoves
+    LaunchedEffect(gameplayBlocked) {
+        if (gameplayBlocked) {
+            activeDirection = null
+            isPressed = false
+            analogStrength = 0f
+            knobOffsetAnim.animateTo(
+                Offset.Zero,
+                spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium)
+            )
+        }
+    }
+
+    // Generous outer hit zone catches slightly off-center thumb presses effortlessly
     Box(
         modifier = Modifier
-            .size(padSize)
-            .clip(CircleShape)
-            .background(palette.cardBg.copy(alpha = 0.82f))
-            .border(
-                width = if (activeDirection != null) 2.5.dp else 2.dp,
-                color = if (activeDirection != null) palette.accent.copy(alpha = 0.65f) else palette.wallColor.copy(alpha = 0.35f),
-                shape = CircleShape
-            )
-            .pointerInput(padSize) {
-                val deadzonePx = with(density) { 12.dp.toPx() }
+            .size(width = padSize + touchPaddingH * 2, height = padSize + touchPaddingV * 2)
+            .pointerInput(padSize, viewModel.hapticEnabled) {
+                val entryDeadzonePx = with(density) { 10.dp.toPx() }
+                val dragDeadzonePx = with(density) { 14.dp.toPx() }
                 val knobRadiusPx = with(density) { (knobSize / 2).toPx() }
-                val paddingPx = with(density) { 6.dp.toPx() }
+                val rimPaddingPx = with(density) { 6.dp.toPx() }
+                val visualPadRadiusPx = with(density) { (padSize / 2).toPx() }
 
                 coroutineScope {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        if (viewModel.isPaused || viewModel.levelCompleted || viewModel.isOutOfMoves) return@awaitEachGesture
                         down.consume()
-                        val center = Offset(size.width / 2f, size.height / 2f)
-                        val padRadius = min(size.width, size.height) / 2f
-                        val maxTravel = (padRadius - knobRadiusPx - paddingPx).coerceAtLeast(16f)
 
-                        fun resolveDir(delta: Offset): Pair<Int, Int>? {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val maxTravel = (visualPadRadiusPx - knobRadiusPx - rimPaddingPx).coerceAtLeast(18f)
+
+                        fun resolveDir(delta: Offset, prevDir: Pair<Int, Int>?): Pair<Int, Int>? {
                             val dist = hypot(delta.x, delta.y)
-                            if (dist < deadzonePx) return null
-                            return if (abs(delta.x) > abs(delta.y)) {
-                                if (delta.x > 0f) 1 to 0 else -1 to 0
-                            } else {
-                                if (delta.y > 0f) 0 to 1 else 0 to -1
+                            val threshold = if (prevDir == null) entryDeadzonePx else dragDeadzonePx
+                            if (dist < threshold) return null
+
+                            val ax = abs(delta.x)
+                            val ay = abs(delta.y)
+                            // Diagonal hysteresis: favor keeping the current axis near 45° to stop jitter
+                            val hysteresis = 1.2f
+                            return when {
+                                prevDir != null && prevDir.first != 0 -> {
+                                    if (ay > ax * hysteresis) {
+                                        if (delta.y > 0f) 0 to 1 else 0 to -1
+                                    } else {
+                                        if (delta.x > 0f) 1 to 0 else -1 to 0
+                                    }
+                                }
+                                prevDir != null && prevDir.second != 0 -> {
+                                    if (ax > ay * hysteresis) {
+                                        if (delta.x > 0f) 1 to 0 else -1 to 0
+                                    } else {
+                                        if (delta.y > 0f) 0 to 1 else 0 to -1
+                                    }
+                                }
+                                ax > ay -> if (delta.x > 0f) 1 to 0 else -1 to 0
+                                else -> if (delta.y > 0f) 0 to 1 else 0 to -1
                             }
+                        }
+
+                        fun computeStrength(delta: Offset): Float {
+                            val dist = hypot(delta.x, delta.y)
+                            if (dist <= entryDeadzonePx) return 0f
+                            return ((dist - entryDeadzonePx) / (maxTravel - entryDeadzonePx).coerceAtLeast(1f))
+                                .coerceIn(0f, 1f)
                         }
 
                         fun clampOffset(delta: Offset): Offset {
@@ -2608,9 +2659,17 @@ fun JoystickControls(
                             }
                         }
 
-                        var currentDir: Pair<Int, Int>? = resolveDir(down.position - center)
+                        val initialDelta = down.position - center
+                        var currentDir = resolveDir(initialDelta, null)
+                        var currentStrength = computeStrength(initialDelta)
+                        isPressed = true
                         activeDirection = currentDir
-                        targetKnobOffset = clampOffset(down.position - center)
+                        analogStrength = currentStrength
+                        launch { knobOffsetAnim.snapTo(clampOffset(initialDelta)) }
+
+                        if (currentDir != null && viewModel.hapticEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
 
                         var repeatJob: Job? = null
                         fun restartRepeat(dir: Pair<Int, Int>?) {
@@ -2619,10 +2678,13 @@ fun JoystickControls(
                             if (dir != null) {
                                 repeatJob = launch {
                                     viewModel.movePlayer(dir.first, dir.second)
-                                    delay(145L)
-                                    while (true) {
+                                    // Proportional hold delay: gentle nudge = deliberate step, full push = quick glide
+                                    val initialDelay = (165L - (currentStrength * 60f).toLong()).coerceIn(105L, 165L)
+                                    delay(initialDelay)
+                                    while (!viewModel.isPaused && !viewModel.levelCompleted && !viewModel.isOutOfMoves) {
                                         viewModel.movePlayer(dir.first, dir.second)
-                                        delay(75L)
+                                        val repeatDelay = (112L - (currentStrength * 56f).toLong()).coerceIn(56L, 112L)
+                                        delay(repeatDelay)
                                     }
                                 }
                             }
@@ -2632,115 +2694,267 @@ fun JoystickControls(
                         try {
                             while (true) {
                                 val event = awaitPointerEvent()
-                                val activePointer = event.changes.firstOrNull { it.id == down.id }
-                                    ?: event.changes.firstOrNull { it.pressed }
-                                if (activePointer == null || !activePointer.pressed) {
+                                val pointer = event.changes.firstOrNull { it.id == down.id }
+                                if (pointer == null || !pointer.pressed) {
                                     break
                                 }
-                                activePointer.consume()
-                                val delta = activePointer.position - center
-                                targetKnobOffset = clampOffset(delta)
-                                val nextDir = resolveDir(delta)
+                                if (viewModel.isPaused || viewModel.levelCompleted || viewModel.isOutOfMoves) {
+                                    break
+                                }
+                                pointer.consume()
+                                val delta = pointer.position - center
+                                currentStrength = computeStrength(delta)
+                                analogStrength = currentStrength
+                                launch { knobOffsetAnim.snapTo(clampOffset(delta)) }
+
+                                val nextDir = resolveDir(delta, currentDir)
                                 if (nextDir != currentDir) {
                                     currentDir = nextDir
                                     activeDirection = nextDir
+                                    if (nextDir != null && viewModel.hapticEnabled) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
                                     restartRepeat(nextDir)
                                 }
                             }
                         } finally {
                             repeatJob?.cancel()
+                            isPressed = false
                             activeDirection = null
-                            targetKnobOffset = Offset.Zero
+                            analogStrength = 0f
+                            scope.launch {
+                                knobOffsetAnim.animateTo(
+                                    targetValue = Offset.Zero,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.62f,
+                                        stiffness = Spring.StiffnessMedium
+                                    )
+                                )
+                            }
                         }
                     }
                 }
             },
         contentAlignment = Alignment.Center
     ) {
-        // D-Pad North
+        // Visual Joystick Pad Circle
         Box(
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .size(arrowBoxSize)
-                .semantics { onClick { viewModel.movePlayer(0, -1); true } }
-                .testTag("joystick_up"),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Default.KeyboardArrowUp,
-                contentDescription = "Up",
-                tint = if (activeDirection == 0 to -1) palette.accent else palette.wallColor,
-                modifier = Modifier.size(arrowIconSize)
-            )
-        }
-
-        // D-Pad East
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .size(arrowBoxSize)
-                .semantics { onClick { viewModel.movePlayer(1, 0); true } }
-                .testTag("joystick_right"),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "Right",
-                tint = if (activeDirection == 1 to 0) palette.accent else palette.wallColor,
-                modifier = Modifier.size(arrowIconSize)
-            )
-        }
-
-        // D-Pad South
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .size(arrowBoxSize)
-                .semantics { onClick { viewModel.movePlayer(0, 1); true } }
-                .testTag("joystick_down"),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Default.KeyboardArrowDown,
-                contentDescription = "Down",
-                tint = if (activeDirection == 0 to 1) palette.accent else palette.wallColor,
-                modifier = Modifier.size(arrowIconSize)
-            )
-        }
-
-        // D-Pad West
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .size(arrowBoxSize)
-                .semantics { onClick { viewModel.movePlayer(-1, 0); true } }
-                .testTag("joystick_left"),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                contentDescription = "Left",
-                tint = if (activeDirection == -1 to 0) palette.accent else palette.wallColor,
-                modifier = Modifier.size(arrowIconSize)
-            )
-        }
-
-        // Smooth Draggable Thumbstick Knob
-        Box(
-            modifier = Modifier
-                .offset {
-                    IntOffset(
-                        animatedKnobOffset.x.roundToInt(),
-                        animatedKnobOffset.y.roundToInt()
-                    )
-                }
-                .size(knobSize)
+                .size(padSize)
                 .clip(CircleShape)
                 .background(
-                    if (activeDirection != null) palette.accent.copy(alpha = 0.45f)
-                    else palette.accent.copy(alpha = 0.25f)
+                    Brush.radialGradient(
+                        colors = listOf(
+                            palette.cardBg.copy(alpha = 0.92f),
+                            palette.bgStart.copy(alpha = 0.85f)
+                        )
+                    )
                 )
-                .border(2.dp, palette.accent, CircleShape)
+                .border(
+                    width = if (activeDirection != null) 2.5.dp else 1.8.dp,
+                    color = if (activeDirection != null) {
+                        palette.accent.copy(alpha = 0.55f + 0.35f * analogStrength)
+                    } else {
+                        palette.wallColor.copy(alpha = 0.35f)
+                    },
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            // Subtle guide rings, crosshairs, and bright rim direction arc visible even under the thumb
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val r = min(size.width, size.height) / 2f
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+
+                // Inner precision guide ring
+                drawCircle(
+                    color = palette.wallColor.copy(alpha = 0.14f),
+                    radius = r * 0.42f,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 1.5f)
+                )
+                // Crosshair axis guides
+                drawLine(
+                    color = palette.wallColor.copy(alpha = 0.12f),
+                    start = Offset(cx, r * 0.18f),
+                    end = Offset(cx, size.height - r * 0.18f),
+                    strokeWidth = 1.5f
+                )
+                drawLine(
+                    color = palette.wallColor.copy(alpha = 0.12f),
+                    start = Offset(r * 0.18f, cy),
+                    end = Offset(size.width - r * 0.18f, cy),
+                    strokeWidth = 1.5f
+                )
+
+                // Illuminated rim direction arc showing active direction + analog push intensity
+                val dir = activeDirection
+                if (dir != null) {
+                    val startAngle = when (dir) {
+                        0 to -1 -> 225f
+                        1 to 0 -> 315f
+                        0 to 1 -> 45f
+                        else -> 135f
+                    }
+                    val arcInset = r * 0.08f
+                    val arcStroke = (4f + 4f * analogStrength) * density.density
+                    drawArc(
+                        color = palette.accent.copy(alpha = 0.25f + 0.35f * analogStrength),
+                        startAngle = startAngle,
+                        sweepAngle = 90f,
+                        useCenter = false,
+                        topLeft = Offset(arcInset, arcInset),
+                        size = Size(size.width - arcInset * 2f, size.height - arcInset * 2f),
+                        style = Stroke(width = arcStroke * 0.9f, cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = palette.accent.copy(alpha = 0.65f + 0.35f * analogStrength),
+                        startAngle = startAngle + 10f,
+                        sweepAngle = 70f,
+                        useCenter = false,
+                        topLeft = Offset(arcInset, arcInset),
+                        size = Size(size.width - arcInset * 2f, size.height - arcInset * 2f),
+                        style = Stroke(width = arcStroke * 0.42f, cap = StrokeCap.Round)
+                    )
+                }
+            }
+
+            // D-Pad Arrows with glowing active pill + gentle scale pop
+            JoystickArrowBadge(
+                icon = Icons.Default.KeyboardArrowUp,
+                contentDescription = "Up",
+                isActive = activeDirection == 0 to -1,
+                palette = palette,
+                boxSize = arrowBoxSize,
+                iconSize = arrowIconSize,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .semantics { onClick { viewModel.movePlayer(0, -1); true } }
+                    .testTag("joystick_up")
+            )
+
+            JoystickArrowBadge(
+                icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Right",
+                isActive = activeDirection == 1 to 0,
+                palette = palette,
+                boxSize = arrowBoxSize,
+                iconSize = arrowIconSize,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .semantics { onClick { viewModel.movePlayer(1, 0); true } }
+                    .testTag("joystick_right")
+            )
+
+            JoystickArrowBadge(
+                icon = Icons.Default.KeyboardArrowDown,
+                contentDescription = "Down",
+                isActive = activeDirection == 0 to 1,
+                palette = palette,
+                boxSize = arrowBoxSize,
+                iconSize = arrowIconSize,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .semantics { onClick { viewModel.movePlayer(0, 1); true } }
+                    .testTag("joystick_down")
+            )
+
+            JoystickArrowBadge(
+                icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = "Left",
+                isActive = activeDirection == -1 to 0,
+                palette = palette,
+                boxSize = arrowBoxSize,
+                iconSize = arrowIconSize,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .semantics { onClick { viewModel.movePlayer(-1, 0); true } }
+                    .testTag("joystick_left")
+            )
+
+            // Responsive Thumbstick Knob with tactile center grip dot
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            knobOffsetAnim.value.x.roundToInt(),
+                            knobOffsetAnim.value.y.roundToInt()
+                        )
+                    }
+                    .scale(knobScale)
+                    .size(knobSize)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            colors = if (isPressed) {
+                                listOf(
+                                    palette.accent.copy(alpha = 0.7f),
+                                    palette.accent.copy(alpha = 0.35f)
+                                )
+                            } else {
+                                listOf(
+                                    palette.accent.copy(alpha = 0.38f),
+                                    palette.accent.copy(alpha = 0.18f)
+                                )
+                            }
+                        )
+                    )
+                    .border(
+                        width = if (isPressed) 2.5.dp else 2.dp,
+                        color = palette.accent,
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isPressed) Color.White.copy(alpha = 0.92f)
+                            else palette.accent.copy(alpha = 0.7f)
+                        )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun JoystickArrowBadge(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    isActive: Boolean,
+    palette: com.example.ui.theme.MazeTierPalette,
+    boxSize: Dp,
+    iconSize: Dp,
+    modifier: Modifier = Modifier
+) {
+    val arrowScale by animateFloatAsState(
+        targetValue = if (isActive) 1.2f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),
+        label = "arrow_scale_$contentDescription"
+    )
+    Box(
+        modifier = modifier.size(boxSize),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isActive) {
+            Box(
+                modifier = Modifier
+                    .size(iconSize + 8.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent.copy(alpha = 0.22f))
+            )
+        }
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (isActive) palette.accent else palette.wallColor.copy(alpha = 0.75f),
+            modifier = Modifier
+                .size(iconSize)
+                .scale(arrowScale)
         )
     }
 }
